@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HomeRun Commerce — Zoho PR × Claude Verifier</title>
+  <title>HomeRun Commerce — Purchase Receive Auto-Verifier</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap" rel="stylesheet">
@@ -29,7 +29,7 @@
             DC01 Rampura • Org 60075214606
           </span>
         </div>
-        <p class="text-xs text-slate-500">Zoho Live Sync + Claude Web Audit Bridge (Zero API Keys)</p>
+        <p class="text-xs text-slate-500">Automated PR vs. Attached Supplier Invoice Verification</p>
       </div>
     </div>
 
@@ -44,25 +44,26 @@
         </button>
       </div>
 
-      <!-- Window Filter -->
-      <select id="windowFilter" onchange="loadPRs()" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <option value="15" selected>Latest 15h PRs</option>
-        <option value="24">Latest 24h PRs</option>
-        <option value="72">Latest 3 Days</option>
-      </select>
+      <!-- Date Filter -->
+      <input type="date" id="dateFilter" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500" />
 
       <button onclick="loadPRs()" class="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
         Sync Zoho
       </button>
 
-      <button onclick="openClaudeSetupModal()" class="text-xs font-medium px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 flex items-center gap-1.5">
-        <span>Claude Project Setup</span>
-      </button>
+      <!-- Gemini model used by the check -->
+      <select id="modelSelect" title="Gemini model" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash-Lite</option>
+        <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+        <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+        <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option>
+      </select>
 
-      <a href="https://claude.ai/projects" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm flex items-center gap-1.5">
-        <span>Open Claude.ai ↗</span>
-      </a>
+      <button onclick="checkAllPending()" id="btnCheckAll" class="text-xs font-semibold px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow-sm flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        Check All Pending
+      </button>
     </div>
   </header>
 
@@ -77,9 +78,8 @@
       <div>Verified Correct: <span id="statCorrect" class="font-semibold text-emerald-600">0</span></div>
       <div>Variances Flagged: <span id="statVariance" class="font-semibold text-rose-600">0</span></div>
     </div>
-    <div class="flex items-center gap-4 text-slate-400">
-      <span>Master Catalog: <strong class="font-medium text-slate-600">3,445 SKUs</strong></span>
-      <button onclick="clearSavedChecks()" class="text-slate-400 hover:text-rose-600 underline">Reset Saved Statuses</button>
+    <div class="text-slate-400">
+      Master Catalog Loaded: <span class="font-medium text-slate-600">3445 SKUs</span>
     </div>
   </div>
 
@@ -97,7 +97,7 @@
           <th class="py-3 px-4 text-center">BILLED</th>
           <th class="py-3 px-4 text-right">QUANTITY</th>
           <th class="py-3 px-4">INVOICE FILE</th>
-          <th class="py-3 pl-4 pr-6 text-right">AUDIT STATUS</th>
+          <th class="py-3 pl-4 pr-6 text-right">AUTO CHECK</th>
         </tr>
       </thead>
       <tbody id="prTableBody" class="divide-y divide-slate-200 text-[13px]">
@@ -106,63 +106,27 @@
     </table>
   </main>
 
-  <!-- Split-Screen Invoice + Claude Audit Drawer/Modal -->
+  <!-- Variance & Audit Breakdown Modal -->
   <div id="auditModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
-      <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
+    <div class="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
         <div>
           <span id="modalBadge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2"></span>
           <span id="modalTitle" class="font-semibold text-slate-900 text-sm"></span>
         </div>
         <div class="flex items-center gap-2">
-          <button onclick="markPrManually(activeModalPrId, true)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs">
-            ✓ Mark Correct
-          </button>
-          <button onclick="markPrManually(activeModalPrId, false)" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs">
-            ✗ Mark Variance
-          </button>
-          <button onclick="closeModal()" class="text-slate-400 hover:text-slate-700 p-1 rounded-lg ml-1">
+          <label class="cursor-pointer text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700">
+            Upload / Test Custom Invoice Image
+            <input type="file" id="customInvoiceInput" accept="image/*,.pdf" class="hidden" onchange="handleCustomInvoiceUpload(event)" />
+          </label>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-slate-700 p-1 rounded-lg">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>
       </div>
 
       <div id="modalContent" class="p-6 overflow-y-auto space-y-6">
-        <!-- Rendered by JS -->
-      </div>
-    </div>
-  </div>
-
-  <!-- One-Time Claude Project Instructions Modal -->
-  <div id="setupModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden">
-      <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-        <h2 class="font-semibold text-slate-900 text-sm">One-Time Setup in Claude.ai (30 Seconds)</h2>
-        <button onclick="document.getElementById('setupModal').classList.add('hidden')" class="text-slate-400 hover:text-slate-700">✕</button>
-      </div>
-      <div class="p-6 space-y-4 text-xs text-slate-700 leading-relaxed">
-        <ol class="list-decimal pl-5 space-y-2">
-          <li>Open <a href="https://claude.ai/projects" target="_blank" class="text-blue-600 underline font-semibold">claude.ai/projects</a> and click <strong>+ New Project</strong> (name it <em>HomeRun PR Verifier</em>).</li>
-          <li>Upload your <strong>Inventory Summary Excel</strong> file once into <strong>Project Knowledge</strong> so Claude knows all 3,445 SKUs.</li>
-          <li>Click <strong>Set project instructions</strong> and paste the instructions below:</li>
-        </ol>
-        <div class="relative">
-          <pre id="claudeInstructionsText" class="bg-slate-900 text-slate-100 p-4 rounded-lg text-[11px] overflow-x-auto whitespace-pre-wrap font-mono">You are a warehouse Purchase Receive (PR) auditor for HomeRun Commerce Private Limited.
-When given a supplier invoice image/PDF and Zoho PR line items:
-1. Extract the supplier invoice number, subtotal, GST, and grand total.
-2. Compare every invoice line item and quantity against the Zoho PR line items (using the uploaded Inventory Summary SKU master if needed).
-3. Write a concise summary paragraph stating the Invoice #, Vendor, PR #, number of differences, and exact discrepancy details (if any), verified against the printed subtotal and grand total.
-4. Output a Markdown table with exact columns:
-| Inv | Invoice item | PR SKU | Inv qty | PR qty | Status |
-Use ✓ for matching lines and ✗ +N / ✗ -N for variances, plus a bold Total row.
-5. On the very last line of your reply, output either:
-STATUS: CORRECT
-or
-STATUS: VARIANCE</pre>
-          <button onclick="copyProjectInstructions()" class="mt-2 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs">
-            Copy Project Instructions
-          </button>
-        </div>
+        <!-- Audit report rendered here -->
       </div>
     </div>
   </div>
@@ -173,7 +137,7 @@ STATUS: VARIANCE</pre>
     const DEMO_PRS = [
       {
         purchasereceive_id: "pr_08879",
-        date: "2026-12-10",
+        date: "10/12/2026",
         purchasereceive_number: "PR-08879",
         purchaseorder_number: "HC/26/010899",
         vendor_name: "C K ELECTRICALS",
@@ -184,11 +148,24 @@ STATUS: VARIANCE</pre>
         documents: [{ document_id: "doc_1", file_name: "CK_Inv_4412.jpg" }],
         line_items: [
           { sku: "3M6Y4", name: "Havells Life Guard FR-LSH Wire - 180 Meters / 1 Sqmm / Black", quantity: 4 }
-        ]
+        ],
+        demo_audit: {
+          invoice_number: "INV-4412",
+          vendor_name: "C K ELECTRICALS",
+          is_match: true,
+          difference_count: 0,
+          summary: "Invoice INV-4412 (C K Electricals) vs PR-08879: 0 differences. All 4 coils match the billed quantity and subtotal ₹4,820.00.",
+          lines: [
+            { inv_line: 1, invoice_item: "Havells Life Guard 1.0 Sqmm Black 180m", pr_sku: "3M6Y4", inv_qty: 4, pr_qty: 4, diff: 0, status: "MATCH" }
+          ],
+          total_inv_qty: 4,
+          total_pr_qty: 4,
+          total_diff: 0
+        }
       },
       {
         purchasereceive_id: "pr_08850",
-        date: "2026-12-10",
+        date: "10/12/2026",
         purchasereceive_number: "PR-08850",
         purchaseorder_number: "HC/26/010884",
         vendor_name: "BRIDGEMOND TECHNOLOGIES",
@@ -207,53 +184,117 @@ STATUS: VARIANCE</pre>
           { sku: "LCERX", name: "Qampa 100W 6K floodlight", quantity: 2 },
           { sku: "LT7HC", name: "Viva 20W 6K bulkhead", quantity: 2 },
           { sku: "PMXL3", name: "Nuro 40W 6K batten", quantity: 3 }
-        ]
+        ],
+        demo_audit: {
+          invoice_number: "INV-001668",
+          vendor_name: "Bridgemond Technologies",
+          is_match: false,
+          difference_count: 1,
+          summary: "Invoice INV-001668 (Bridgemond Technologies) vs PR-08850: 1 difference. Line 9 (Sturlite Nuro 40W batten) is billed for 1, but the PR received 3, so 2 extra units came in (28 received vs 26 billed). I checked my reading against the printed subtotal ₹6,676.00. The 9 line amounts add up to it, and the total with CGST and SGST of ₹600.84 each and round-off +0.32 ties to ₹7,878.00.",
+          lines: [
+            { inv_line: 1, invoice_item: "TWNK 120 4K strip light 5 m", pr_sku: "2UZXX", inv_qty: 1, pr_qty: 1, diff: 0, status: "MATCH" },
+            { inv_line: 2, invoice_item: "Viva 10W 6K bulkhead", pr_sku: "5GVDS", inv_qty: 11, pr_qty: 11, diff: 0, status: "MATCH" },
+            { inv_line: 3, invoice_item: "ZIO ST1706 concealed profile", pr_sku: "63WKK", inv_qty: 2, pr_qty: 2, diff: 0, status: "MATCH" },
+            { inv_line: 4, invoice_item: "Prino 7W 4K COB downlight", pr_sku: "6K9PH", inv_qty: 2, pr_qty: 2, diff: 0, status: "MATCH" },
+            { inv_line: 5, invoice_item: "ZIO ST1706 surface profile", pr_sku: "6MC7T", inv_qty: 3, pr_qty: 3, diff: 0, status: "MATCH" },
+            { inv_line: 6, invoice_item: "Zoey 18W 3-in-1 downlight", pr_sku: "AXPWF", inv_qty: 2, pr_qty: 2, diff: 0, status: "MATCH" },
+            { inv_line: 7, invoice_item: "Qampa 100W 6K floodlight", pr_sku: "LCERX", inv_qty: 2, pr_qty: 2, diff: 0, status: "MATCH" },
+            { inv_line: 8, invoice_item: "Viva 20W 6K bulkhead", pr_sku: "LT7HC", inv_qty: 2, pr_qty: 2, diff: 0, status: "MATCH" },
+            { inv_line: 9, invoice_item: "Nuro 40W 6K batten", pr_sku: "PMXL3", inv_qty: 1, pr_qty: 3, diff: 2, status: "VARIANCE" }
+          ],
+          total_inv_qty: 26,
+          total_pr_qty: 28,
+          total_diff: 2
+        }
+      },
+      {
+        purchasereceive_id: "pr_08878",
+        date: "10/12/2026",
+        purchasereceive_number: "PR-08878",
+        purchaseorder_number: "HC/26/010954",
+        vendor_name: "AL BARAKAT PAINTS & TOOLS",
+        status: "RECEIVED",
+        billed_status: "unbilled",
+        total_quantity: 13.00,
+        has_attachment: true,
+        documents: [{ document_id: "doc_3", file_name: "AlBarakat_908.pdf" }],
+        line_items: [
+          { sku: "RUE44", name: "Asian Paints Ace Exterior Emulsion, AC2G - 20L", quantity: 8 },
+          { sku: "RGB6G", name: "Asian Paints TruCare Brush, 1 Inch", quantity: 5 }
+        ],
+        demo_audit: {
+          invoice_number: "INV-908",
+          vendor_name: "AL BARAKAT PAINTS & TOOLS",
+          is_match: true,
+          difference_count: 0,
+          summary: "Invoice INV-908 (Al Barakat Paints & Tools) vs PR-08878: 0 differences. Both line items (13 total units) and GST totals match.",
+          lines: [
+            { inv_line: 1, invoice_item: "Asian Paints Ace Exterior 20L", pr_sku: "RUE44", inv_qty: 8, pr_qty: 8, diff: 0, status: "MATCH" },
+            { inv_line: 2, invoice_item: "Asian Paints TruCare Brush 1 Inch", pr_sku: "RGB6G", inv_qty: 5, pr_qty: 5, diff: 0, status: "MATCH" }
+          ],
+          total_inv_qty: 13,
+          total_pr_qty: 13,
+          total_diff: 0
+        }
+      },
+      {
+        purchasereceive_id: "pr_08876",
+        date: "10/12/2026",
+        purchasereceive_number: "PR-08876",
+        purchaseorder_number: "HC/26/010676",
+        vendor_name: "ARCHIDPLY DECOR LIMITED",
+        status: "RECEIVED",
+        billed_status: "billed",
+        total_quantity: 265.00,
+        has_attachment: true,
+        documents: [{ document_id: "doc_4", file_name: "Archidply_2219.jpg" }],
+        line_items: [
+          { sku: "DWH23", name: "Archidply Decor Pure 710 BWP Plywood - 12mm / 8x4", quantity: 140 },
+          { sku: "VY4KK", name: "Archidply Decor Pure 710 BWP Plywood - 16mm / 8x4", quantity: 125 }
+        ],
+        demo_audit: {
+          invoice_number: "INV-2219",
+          vendor_name: "ARCHIDPLY DECOR LIMITED",
+          is_match: true,
+          difference_count: 0,
+          summary: "Invoice INV-2219 (Archidply Decor Limited) vs PR-08876: 0 differences. All 265 sheets verified accurately.",
+          lines: [
+            { inv_line: 1, invoice_item: "Archidply Pure 710 BWP 12mm 8x4", pr_sku: "DWH23", inv_qty: 140, pr_qty: 140, diff: 0, status: "MATCH" },
+            { inv_line: 2, invoice_item: "Archidply Pure 710 BWP 16mm 8x4", pr_sku: "VY4KK", inv_qty: 125, pr_qty: 125, diff: 0, status: "MATCH" }
+          ],
+          total_inv_qty: 265,
+          total_pr_qty: 265,
+          total_diff: 0
+        }
       }
     ];
 
     let mode = 'live';
     let prs = [];
-    let auditState = JSON.parse(localStorage.getItem('HR_PR_AUDIT_STATE') || '{}');
-    let invoiceCache = {}; // prId -> { file_base64, mime_type, file_name }
+    let auditState = {}; // pr_id -> { status: 'idle' | 'checking' | 'correct' | 'variance' | 'error', result, error }
     let activeModalPrId = null;
 
-    function saveAuditState() {
-      // Persist status & parsed results (without large base64 blobs)
-      const slim = {};
-      Object.keys(auditState).forEach(k => {
-        slim[k] = {
-          status: auditState[k].status,
-          result: auditState[k].result
-        };
-      });
-      localStorage.setItem('HR_PR_AUDIT_STATE', JSON.stringify(slim));
+    document.getElementById('dateFilter').value = new Date().toISOString().split('T')[0];
+
+    function savedResults() {
+      try { return JSON.parse(localStorage.getItem('HR_PR_RESULTS') || '{}'); } catch (e) { return {}; }
     }
 
-    function clearSavedChecks() {
-      auditState = {};
-      localStorage.removeItem('HR_PR_AUDIT_STATE');
-      renderTable();
-      showBanner('Cleared all saved PR check statuses.', 'info');
+    function saveResult(prId) {
+      try {
+        const all = savedResults();
+        all[prId] = auditState[prId];
+        localStorage.setItem('HR_PR_RESULTS', JSON.stringify(all));
+      } catch (e) {}
     }
 
     function showBanner(msg, type = 'info') {
       const el = document.getElementById('statusBanner');
-      el.classList.remove('hidden', 'bg-amber-50', 'text-amber-800', 'border-amber-200', 'bg-blue-50', 'text-blue-800', 'border-blue-200', 'bg-rose-50', 'text-rose-800', 'border-rose-200', 'bg-emerald-50', 'text-emerald-800', 'border-emerald-200');
+      el.classList.remove('hidden', 'bg-amber-50', 'text-amber-800', 'border-amber-200', 'bg-blue-50', 'text-blue-800', 'border-blue-200', 'bg-rose-50', 'text-rose-800', 'border-rose-200');
       if (type === 'warn') el.classList.add('bg-amber-50', 'text-amber-800', 'border-amber-200');
       else if (type === 'error') el.classList.add('bg-rose-50', 'text-rose-800', 'border-rose-200');
-      else if (type === 'success') el.classList.add('bg-emerald-50', 'text-emerald-800', 'border-emerald-200');
       else el.classList.add('bg-blue-50', 'text-blue-800', 'border-blue-200');
       el.innerHTML = `<span>${msg}</span><button onclick="this.parentElement.classList.add('hidden')" class="underline ml-4">Dismiss</button>`;
-    }
-
-    function openClaudeSetupModal() {
-      document.getElementById('setupModal').classList.remove('hidden');
-    }
-
-    async function copyProjectInstructions() {
-      const text = document.getElementById('claudeInstructionsText').textContent;
-      await navigator.clipboard.writeText(text);
-      showBanner('Copied Claude Project Instructions to clipboard!', 'success');
     }
 
     function switchMode(newMode) {
@@ -269,26 +310,34 @@ STATUS: VARIANCE</pre>
 
     async function loadPRs() {
       const tbody = document.getElementById('prTableBody');
-      tbody.innerHTML = `<tr><td colspan="10" class="py-12 text-center text-slate-400">Syncing Purchase Receives from Zoho...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" class="py-12 text-center text-slate-400">Loading Purchase Receives...</td></tr>`;
 
       if (mode === 'demo') {
         prs = JSON.parse(JSON.stringify(DEMO_PRS));
+        auditState = {};
         renderTable();
         return;
       }
 
       try {
-        const hoursVal = document.getElementById('windowFilter').value || '15';
-        const res = await fetch(`/api/prs?hours=${encodeURIComponent(hoursVal)}`);
+        const dateVal = document.getElementById('dateFilter').value;
+        const res = await fetch(`/api/prs?date=${encodeURIComponent(dateVal)}`);
         if (!res.ok) throw new Error(`API returned ${res.status}`);
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         prs = data.purchasereceives || [];
+        if (prs.length === 0 && data.debug) {
+          showBanner(`Zoho returned 0 PRs — Inventory msg: "${data.debug.inv_msg || 'none'}" | Books msg: "${data.debug.books_msg || 'none'}"`, 'warn');
+        }
+        auditState = savedResults();
         renderTable();
       } catch (err) {
-        showBanner(`Live Zoho API error (${err.message}). Switched to Demo Queue.`, 'warn');
+        showBanner(`Live Zoho API not reachable locally (${err.message}). Switched to Demo Queue so you can test the workflow—deploy on Vercel with your Env Vars for live Zoho sync.`, 'warn');
         mode = 'demo';
+        document.getElementById('btnModeDemo').className = 'px-3 py-1.5 rounded-md font-medium transition bg-white text-slate-900 shadow-sm';
+        document.getElementById('btnModeLive').className = 'px-3 py-1.5 rounded-md font-medium transition text-slate-600 hover:text-slate-900';
         prs = JSON.parse(JSON.stringify(DEMO_PRS));
+        auditState = {};
         renderTable();
       }
     }
@@ -312,7 +361,7 @@ STATUS: VARIANCE</pre>
       updateStats();
 
       if (!prs.length) {
-        tbody.innerHTML = `<tr><td colspan="10" class="py-12 text-center text-slate-400">No Purchase Receives found in this window.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="py-12 text-center text-slate-400">No Purchase Receives found for the selected date.</td></tr>`;
         return;
       }
 
@@ -338,11 +387,16 @@ STATUS: VARIANCE</pre>
           : `<span class="text-xs text-slate-400 italic">No file</span>`;
 
         let actionHtml = '';
-        if (st === 'loading') {
+        if (st === 'idle') {
+          actionHtml = `
+            <button onclick="runCheck('${id}')" class="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-600 text-slate-700 shadow-2xs transition">
+              Check
+            </button>`;
+        } else if (st === 'checking') {
           actionHtml = `
             <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
               <svg class="w-3.5 h-3.5 animate-spin-fast" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
-              Loading...
+              Checking...
             </span>`;
         } else if (st === 'correct') {
           actionHtml = `
@@ -356,10 +410,10 @@ STATUS: VARIANCE</pre>
             <button onclick="openAuditModal('${id}')" class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition">
               <span>✗ Variance (${diffCount})</span>
             </button>`;
-        } else {
+        } else if (st === 'error') {
           actionHtml = `
-            <button onclick="startClaudeCheck('${id}')" class="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-600 text-slate-700 shadow-2xs transition">
-              Check
+            <button onclick="runCheck('${id}')" title="${stObj.error || 'Error'}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-300">
+              Retry Check
             </button>`;
         }
 
@@ -367,7 +421,7 @@ STATUS: VARIANCE</pre>
           <tr class="${rowBg} transition-colors">
             <td class="py-3.5 pl-6 pr-3"><input type="checkbox" class="rounded border-slate-300" /></td>
             <td class="py-3.5 px-4 text-slate-600 whitespace-nowrap">${pr.date}</td>
-            <td class="py-3.5 px-4 font-medium text-blue-600 hover:underline cursor-pointer whitespace-nowrap" onclick="startClaudeCheck('${id}')">
+            <td class="py-3.5 px-4 font-medium text-blue-600 hover:underline cursor-pointer whitespace-nowrap" onclick="openAuditModal('${id}')">
               ${pr.purchasereceive_number}
             </td>
             <td class="py-3.5 px-4 text-slate-700 whitespace-nowrap">${pr.purchaseorder_number || '-'}</td>
@@ -384,329 +438,153 @@ STATUS: VARIANCE</pre>
       }).join('');
     }
 
-    function buildClaudePrompt(pr) {
-      const linesText = (pr.line_items || [])
-        .map((li, i) => `${i + 1}. SKU: ${li.sku || 'N/A'} | Item: ${li.name} | PR Qty: ${li.quantity} ${li.unit || ''}`)
-        .join('
-');
-
-      return `Audit this supplier invoice against Zoho Purchase Receive ${pr.purchasereceive_number} (PO: ${pr.purchaseorder_number || '-'}, Vendor: ${pr.vendor_name}, Date: ${pr.date}):
-
-ZOHO PR LINE ITEMS (Total Qty: ${pr.total_quantity}):
-${linesText}
-
-Compare every line item & quantity on the attached invoice against the Zoho PR above. Give the concise summary paragraph, the Markdown comparison table (| Inv | Invoice item | PR SKU | Inv qty | PR qty | Status |), and end with STATUS: CORRECT or STATUS: VARIANCE.`;
-    }
-
-    async function startClaudeCheck(prId) {
+    async function runCheck(prId, customFile = null) {
       const pr = prs.find(p => p.purchasereceive_id === prId);
       if (!pr) return;
 
-      // Copy PR prompt immediately on user click
-      try {
-        await navigator.clipboard.writeText(buildClaudePrompt(pr));
-      } catch (e) {}
+      auditState[prId] = { status: 'checking' };
+      renderTable();
 
-      if (mode === 'live' && pr.has_attachment && !invoiceCache[prId]) {
-        const prevStatus = auditState[prId]?.status || 'idle';
-        auditState[prId] = { ...auditState[prId], status: 'loading' };
+      if (mode === 'demo' && !customFile) {
+        await new Promise(r => setTimeout(r, 650));
+        const res = pr.demo_audit;
+        auditState[prId] = {
+          status: res.is_match ? 'correct' : 'variance',
+          result: res
+        };
         renderTable();
-
-        try {
-          const resp = await fetch('/api/invoice', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pr })
-          });
-          const data = await resp.json();
-          if (resp.ok && data.file_base64) {
-            invoiceCache[prId] = data;
-          } else if (data.error) {
-            showBanner(`${pr.purchasereceive_number}: ${data.error}`, 'warn');
-          }
-        } catch (err) {
-          showBanner(`Could not fetch Zoho invoice: ${err.message}`, 'warn');
-        }
-
-        auditState[prId] = { ...auditState[prId], status: prevStatus };
-        renderTable();
-      }
-
-      openAuditModal(prId, true);
-    }
-
-    async function copyInvoiceImageToClipboard(prId) {
-      const inv = invoiceCache[prId];
-      if (!inv || !inv.file_base64) return;
-
-      try {
-        // Convert JPEG/WebP/PNG to PNG blob via canvas (required by browser ClipboardItem API)
-        const img = new Image();
-        img.src = `data:${inv.mime_type};base64,${inv.file_base64}`;
-        await new Promise((resolve, reject) => {
-          img.onload = resolve;
-          img.onerror = reject;
-        });
-
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        canvas.getContext('2d').drawImage(img, 0, 0);
-
-        const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': pngBlob })
-        ]);
-        showBanner('Invoice image copied! Switch to Claude.ai and press Ctrl+V (or Cmd+V) to paste it.', 'success');
-      } catch (err) {
-        showBanner('Browser blocked direct image copy — right-click the invoice image and select "Copy image", or click Download.', 'warn');
-      }
-    }
-
-    async function copyPrPromptOnly(prId) {
-      const pr = prs.find(p => p.purchasereceive_id === prId);
-      if (!pr) return;
-      await navigator.clipboard.writeText(buildClaudePrompt(pr));
-      showBanner(`Copied ${pr.purchasereceive_number} prompt to clipboard!`, 'success');
-    }
-
-    function parseClaudeReply(text, pr) {
-      const raw = (text || '').trim();
-      if (!raw) return null;
-
-      // 1. Check if JSON was pasted
-      const jsonMatch = raw.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        try {
-          const obj = JSON.parse(jsonMatch[0]);
-          if (typeof obj.is_match === 'boolean') {
-            return obj;
-          }
-        } catch (e) {}
-      }
-
-      // 2. Parse Claude's natural summary + Markdown table
-      const lines = raw.split(/?
-/);
-      const summaryLines = [];
-      const tableRows = [];
-      let totalInvQty = null;
-      let totalPrQty = null;
-      let totalStatusStr = '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        if (/^STATUS:\s*(CORRECT|VARIANCE)/i.test(trimmed)) continue;
-
-        if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-          const cells = trimmed.slice(1, -1).split('|').map(c => c.replace(/\*\*/g, '').trim());
-          // Skip header and separator rows
-          if (cells[0].toLowerCase() === 'inv' || /^[-:]+$/.test(cells[0])) continue;
-          if (cells[0].toLowerCase() === 'total') {
-            totalInvQty = parseFloat(cells[3]) || 0;
-            totalPrQty = parseFloat(cells[4]) || 0;
-            totalStatusStr = cells[5] || '';
-            continue;
-          }
-          if (cells.length >= 6) {
-            const invQty = parseFloat(cells[3]) || 0;
-            const prQty = parseFloat(cells[4]) || 0;
-            const statusText = cells[5] || '';
-            const diff = prQty - invQty;
-            const isVar = statusText.includes('✗') || statusText.toLowerCase().includes('var') || diff !== 0;
-            tableRows.push({
-              inv_line: cells[0],
-              invoice_item: cells[1],
-              pr_sku: cells[2],
-              inv_qty: invQty,
-              pr_qty: prQty,
-              diff,
-              status: isVar ? 'VARIANCE' : 'MATCH'
-            });
-          }
-        } else {
-          summaryLines.push(trimmed.replace(/\*\*/g, ''));
-        }
-      }
-
-      const explicitCorrect = /STATUS:\s*CORRECT/i.test(raw) || /0\s+differences?/i.test(raw) || /all\s+matched/i.test(raw);
-      const explicitVariance = /STATUS:\s*VARIANCE/i.test(raw) || /[1-9]\d*\s+differences?/i.test(raw) || raw.includes('✗');
-
-      const varCount = tableRows.filter(r => r.status === 'VARIANCE').length;
-      const isMatch = explicitVariance ? false : (explicitCorrect || (tableRows.length > 0 && varCount === 0));
-
-      if (totalInvQty === null) {
-        totalInvQty = tableRows.reduce((s, r) => s + r.inv_qty, 0) || pr.total_quantity;
-      }
-      if (totalPrQty === null) {
-        totalPrQty = tableRows.reduce((s, r) => s + r.pr_qty, 0) || pr.total_quantity;
-      }
-
-      return {
-        is_match: isMatch,
-        difference_count: isMatch ? 0 : Math.max(varCount, 1),
-        summary: summaryLines.join(' ') || (isMatch ? `${pr.purchasereceive_number} verified correct via Claude.` : `Variance flagged on ${pr.purchasereceive_number}.`),
-        lines: tableRows.length > 0 ? tableRows : (pr.line_items || []).map((li, i) => ({
-          inv_line: i + 1,
-          invoice_item: li.name,
-          pr_sku: li.sku || '-',
-          inv_qty: isMatch ? li.quantity : '?',
-          pr_qty: li.quantity,
-          diff: 0,
-          status: isMatch ? 'MATCH' : 'VARIANCE'
-        })),
-        total_inv_qty: totalInvQty,
-        total_pr_qty: totalPrQty,
-        total_diff: (typeof totalInvQty === 'number' && typeof totalPrQty === 'number') ? (totalPrQty - totalInvQty) : 0
-      };
-    }
-
-    function applyClaudeReply(prId) {
-      const textarea = document.getElementById('claudeReplyInput');
-      if (!textarea) return;
-      const pr = prs.find(p => p.purchasereceive_id === prId);
-      const parsed = parseClaudeReply(textarea.value, pr);
-      if (!parsed) {
-        showBanner('Paste Claude’s reply into the box first.', 'warn');
+        if (!res.is_match && !batchRunning) openAuditModal(prId);
         return;
       }
-      auditState[prId] = {
-        status: parsed.is_match ? 'correct' : 'variance',
-        result: parsed
-      };
-      saveAuditState();
-      renderTable();
-      openAuditModal(prId, false);
-    }
 
-    function markPrManually(prId, isMatch) {
-      const pr = prs.find(p => p.purchasereceive_id === prId);
-      if (!pr) return;
-      const existing = auditState[prId]?.result;
-      auditState[prId] = {
-        status: isMatch ? 'correct' : 'variance',
-        result: existing ? { ...existing, is_match: isMatch, difference_count: isMatch ? 0 : Math.max(existing.difference_count || 1, 1) } : {
-          is_match: isMatch,
-          difference_count: isMatch ? 0 : 1,
-          summary: isMatch
-            ? `${pr.purchasereceive_number} (${pr.vendor_name}): Confirmed 0 differences across ${pr.line_items?.length || 0} line item(s) (${pr.total_quantity} units).`
-            : `${pr.purchasereceive_number} (${pr.vendor_name}): Flagged with quantity/item variance.`,
-          lines: (pr.line_items || []).map((li, i) => ({
-            inv_line: i + 1,
-            invoice_item: li.name,
-            pr_sku: li.sku || '-',
-            inv_qty: li.quantity,
-            pr_qty: li.quantity,
-            diff: 0,
-            status: isMatch ? 'MATCH' : 'VARIANCE'
-          })),
-          total_inv_qty: pr.total_quantity,
-          total_pr_qty: pr.total_quantity,
-          total_diff: 0
+      try {
+        const payload = {
+          pr,
+          model: document.getElementById('modelSelect').value
+        };
+        if (customFile) {
+          payload.customImageBase64 = customFile.base64;
+          payload.customMimeType = customFile.mimeType;
         }
-      };
-      saveAuditState();
-      renderTable();
-      openAuditModal(prId, false);
+
+        const response = await fetch('/api/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (!response.ok || data.error) {
+          throw new Error(data.error || 'Verification failed');
+        }
+
+        auditState[prId] = {
+          status: data.is_match ? 'correct' : 'variance',
+          result: data
+        };
+        if (!customFile) saveResult(prId);
+        renderTable();
+        if (activeModalPrId === prId || (!data.is_match && !batchRunning)) {
+          openAuditModal(prId);
+        }
+      } catch (err) {
+        auditState[prId] = { status: 'error', error: String(err.message).replace(/["<>]/g, "'") };
+        showBanner(`Check failed for ${pr.purchasereceive_number}: ${err.message}`, 'error');
+        renderTable();
+      }
     }
 
-    function openAuditModal(prId, autoCopied = false) {
+    let batchRunning = false;
+
+    async function checkAllPending() {
+      if (batchRunning) return;
+      batchRunning = true;
+      const button = document.getElementById('btnCheckAll');
+      button.disabled = true;
+      // Free tier allows only a few requests per minute, so space them out
+      const gap = document.getElementById('modelSelect').value.includes('lite') ? 6500 : 13000;
+      try {
+        for (const pr of [...prs]) {
+          const st = auditState[pr.purchasereceive_id]?.status || 'idle';
+          if (!pr.has_attachment || (st !== 'idle' && st !== 'error')) continue;
+          const started = Date.now();
+          await runCheck(pr.purchasereceive_id);
+          const error = auditState[pr.purchasereceive_id]?.error || '';
+          if (/ 429:/.test(error)) {
+            showBanner('Gemini free limit reached. Wait a minute or choose another model, then click Check All Pending again.', 'warn');
+            break;
+          }
+          if (mode === 'live') await new Promise(r => setTimeout(r, Math.max(0, gap - (Date.now() - started))));
+        }
+      } finally {
+        batchRunning = false;
+        button.disabled = false;
+      }
+    }
+
+    function openAuditModal(prId) {
       activeModalPrId = prId;
       const pr = prs.find(p => p.purchasereceive_id === prId);
       const stObj = auditState[prId];
-      const inv = invoiceCache[prId];
       const modal = document.getElementById('auditModal');
       const badge = document.getElementById('modalBadge');
       const title = document.getElementById('modalTitle');
       const content = document.getElementById('modalContent');
 
-      title.textContent = `${pr.purchasereceive_number} • ${pr.vendor_name} • PO ${pr.purchaseorder_number || '-'}`;
+      title.textContent = `${pr.purchasereceive_number} • ${pr.vendor_name}`;
 
-      if (stObj?.status === 'correct') {
-        badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-emerald-100 text-emerald-800';
-        badge.textContent = '✓ CORRECT';
-      } else if (stObj?.status === 'variance') {
-        badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-rose-100 text-rose-800';
-        badge.textContent = `✗ VARIANCE (${stObj.result?.difference_count || 1})`;
-      } else {
-        badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-blue-100 text-blue-800';
-        badge.textContent = 'READY FOR CLAUDE';
-      }
-
-      // Left column: Attached Zoho Invoice preview + Copy Image / Download button
-      let invoicePanelHtml = '';
-      if (inv && inv.file_base64) {
-        const srcUrl = `data:${inv.mime_type};base64,${inv.file_base64}`;
-        const isPdf = inv.mime_type === 'application/pdf';
-        invoicePanelHtml = `
-          <div class="space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Zoho Invoice (${inv.file_name})</span>
-              <div class="flex items-center gap-2">
-                ${!isPdf ? `
-                  <button onclick="copyInvoiceImageToClipboard('${prId}')" class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
-                    Copy Invoice Image
-                  </button>
-                ` : ''}
-                <a href="${srcUrl}" download="${inv.file_name}" class="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium">
-                  Download
-                </a>
-              </div>
-            </div>
-            ${isPdf
-              ? `<iframe src="${srcUrl}" class="w-full h-[520px] rounded-lg border border-slate-200"></iframe>`
-              : `<img src="${srcUrl}" alt="Supplier Invoice" class="w-full max-h-[540px] object-contain rounded-lg border border-slate-200 bg-slate-100" />`
-            }
+      if (!stObj || !stObj.result) {
+        badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-slate-200 text-slate-700';
+        badge.textContent = 'NOT CHECKED YET';
+        content.innerHTML = `
+          <div class="text-sm text-slate-600">
+            Click <strong>Check</strong> to verify the PR line items against the attached supplier invoice, or upload a custom invoice image above to test right now.
           </div>
-        `;
-      } else {
-        invoicePanelHtml = `
-          <div class="space-y-2.5">
-            <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Zoho PR Line Items</div>
-            <div class="border border-slate-200 rounded-lg overflow-hidden">
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-50 border-b border-slate-200 text-slate-600">
+          <div class="border border-slate-200 rounded-lg overflow-hidden">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th class="py-2.5 px-4">#</th>
+                  <th class="py-2.5 px-4">PR Item Name</th>
+                  <th class="py-2.5 px-4">PR SKU</th>
+                  <th class="py-2.5 px-4 text-right">PR Qty</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200">
+                ${(pr.line_items || []).map((li, idx) => `
                   <tr>
-                    <th class="py-2 px-3">#</th>
-                    <th class="py-2 px-3">SKU</th>
-                    <th class="py-2 px-3">Item</th>
-                    <th class="py-2 px-3 text-right">PR Qty</th>
+                    <td class="py-2.5 px-4">${idx + 1}</td>
+                    <td class="py-2.5 px-4">${li.name}</td>
+                    <td class="py-2.5 px-4 font-mono">${li.sku}</td>
+                    <td class="py-2.5 px-4 text-right font-medium">${li.quantity}</td>
                   </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-200">
-                  ${(pr.line_items || []).map((li, idx) => `
-                    <tr>
-                      <td class="py-2 px-3">${idx + 1}</td>
-                      <td class="py-2 px-3 font-mono">${li.sku || '-'}</td>
-                      <td class="py-2 px-3">${li.name}</td>
-                      <td class="py-2 px-3 text-right font-semibold">${li.quantity}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
+                `).join('')}
+              </tbody>
+            </table>
           </div>
         `;
-      }
-
-      // Right column: 3-step Claude workflow + saved audit result if present
-      let auditReportHtml = '';
-      if (stObj?.result) {
+      } else {
         const r = stObj.result;
+        if (r.is_match) {
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-emerald-100 text-emerald-800';
+          badge.textContent = '✓ ALL MATCHED';
+        } else {
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold mr-2 bg-rose-100 text-rose-800';
+          badge.textContent = `✗ ${r.difference_count} VARIANCE FOUND`;
+        }
+
         const linesHtml = (r.lines || []).map(l => {
           const isVar = l.status === 'VARIANCE' || Number(l.diff) !== 0;
-          const rowCls = isVar ? 'font-bold text-slate-950 bg-rose-50/70' : 'text-slate-700';
+          const rowCls = isVar ? 'font-bold text-slate-950 bg-rose-50/60' : 'text-slate-700';
           const diffSign = Number(l.diff) > 0 ? `+${l.diff}` : `${l.diff}`;
           const statusCell = isVar ? `✗ ${diffSign}` : `✓`;
           return `
             <tr class="border-b border-slate-200 ${rowCls}">
-              <td class="py-2 px-2">${l.inv_line}</td>
-              <td class="py-2 px-2">${l.invoice_item}</td>
-              <td class="py-2 px-2 font-mono text-xs">${l.pr_sku || '-'}</td>
-              <td class="py-2 px-2">${l.inv_qty}</td>
-              <td class="py-2 px-2">${l.pr_qty}</td>
-              <td class="py-2 px-2">${statusCell}</td>
+              <td class="py-2.5 px-3">${l.inv_line}</td>
+              <td class="py-2.5 px-3">${l.invoice_item}</td>
+              <td class="py-2.5 px-3 font-mono text-xs">${l.pr_sku || '-'}</td>
+              <td class="py-2.5 px-3">${l.inv_qty}</td>
+              <td class="py-2.5 px-3">${l.pr_qty}</td>
+              <td class="py-2.5 px-3">${statusCell}</td>
             </tr>
           `;
         }).join('');
@@ -714,86 +592,42 @@ Compare every line item & quantity on the attached invoice against the Zoho PR a
         const totalDiffSign = Number(r.total_diff) > 0 ? `+${r.total_diff}` : `${r.total_diff}`;
         const totalStatus = Number(r.total_diff) === 0 && r.is_match ? '✓' : `✗ ${totalDiffSign}`;
 
-        auditReportHtml = `
-          <div class="space-y-3 border-t border-slate-200 pt-4">
-            <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Saved Claude Audit Report</div>
-            <div class="audit-serif text-[15px] leading-relaxed text-slate-900 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
-              ${r.summary}
-            </div>
-            <div class="overflow-x-auto border border-slate-200 rounded-lg p-2">
-              <table class="w-full text-left border-collapse audit-serif text-[13px]">
-                <thead>
-                  <tr class="border-b-2 border-slate-300 text-slate-900 font-semibold">
-                    <th class="py-2 px-2">Inv</th>
-                    <th class="py-2 px-2">Invoice item</th>
-                    <th class="py-2 px-2">PR SKU</th>
-                    <th class="py-2 px-2">Inv qty</th>
-                    <th class="py-2 px-2">PR qty</th>
-                    <th class="py-2 px-2">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${linesHtml}
-                  <tr class="border-t-2 border-slate-300 font-bold text-slate-950">
-                    <td class="py-2 px-2">Total</td>
-                    <td class="py-2 px-2"></td>
-                    <td class="py-2 px-2"></td>
-                    <td class="py-2 px-2">${r.total_inv_qty}</td>
-                    <td class="py-2 px-2">${r.total_pr_qty}</td>
-                    <td class="py-2 px-2">${totalStatus}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+        content.innerHTML = `
+          <div class="flex justify-end">
+            <button onclick="this.disabled=true; this.textContent='Checking...'; runCheck('${prId}')" class="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium">Re-check with selected model</button>
+          </div>
+
+          <div class="audit-serif text-[16px] leading-relaxed text-slate-900 bg-slate-50/70 p-4 rounded-lg border border-slate-200">
+            ${r.summary}
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse audit-serif text-[14px]">
+              <thead>
+                <tr class="border-b-2 border-slate-300 text-slate-900 font-semibold">
+                  <th class="py-2.5 px-3">Inv</th>
+                  <th class="py-2.5 px-3">Invoice item</th>
+                  <th class="py-2.5 px-3">PR SKU</th>
+                  <th class="py-2.5 px-3">Inv qty</th>
+                  <th class="py-2.5 px-3">PR qty</th>
+                  <th class="py-2.5 px-3">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${linesHtml}
+                <tr class="border-t-2 border-slate-300 font-bold text-slate-950">
+                  <td class="py-3 px-3">Total</td>
+                  <td class="py-3 px-3"></td>
+                  <td class="py-3 px-3"></td>
+                  <td class="py-3 px-3">${r.total_inv_qty}</td>
+                  <td class="py-3 px-3">${r.total_pr_qty}</td>
+                  <td class="py-3 px-3">${totalStatus}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         `;
       }
-
-      content.innerHTML = `
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          ${invoicePanelHtml}
-
-          <div class="space-y-4">
-            <div class="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-blue-950">1. Send Invoice + PR Data to Claude.ai</span>
-                ${autoCopied ? `<span class="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">✓ PR Prompt Copied</span>` : ''}
-              </div>
-              <p class="text-xs text-blue-900/80">
-                Click <strong>Copy Invoice Image</strong> on the left, open your Claude Project, paste the image (<code>Ctrl+V</code>), then click <strong>Copy PR Prompt</strong> and paste it into the same message.
-              </p>
-              <div class="flex flex-wrap items-center gap-2">
-                <button onclick="copyPrPromptOnly('${prId}')" class="px-3 py-1.5 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-900 text-xs font-semibold">
-                  Copy PR Prompt
-                </button>
-                <a href="https://claude.ai/projects" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">
-                  Open Claude Project ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
-              <label for="claudeReplyInput" class="block text-xs font-bold text-slate-900">
-                2. Paste Claude's Reply Here (Auto-Updates Row Color)
-              </label>
-              <textarea
-                id="claudeReplyInput"
-                rows="5"
-                oninput="if(this.value.includes('STATUS:') || this.value.includes('|')) applyClaudeReply('${prId}')"
-                placeholder="Paste Claude's audit reply here (Ctrl+V)... The row will automatically turn Emerald Green (Correct) or Rose Red (Variance)."
-                class="w-full text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-              ></textarea>
-              <div class="flex justify-end">
-                <button onclick="applyClaudeReply('${prId}')" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
-                  Apply Claude Result
-                </button>
-              </div>
-            </div>
-
-            ${auditReportHtml}
-          </div>
-        </div>
-      `;
 
       modal.classList.remove('hidden');
     }
@@ -803,6 +637,29 @@ Compare every line item & quantity on the attached invoice against the Zoho PR a
       activeModalPrId = null;
     }
 
+    function handleCustomInvoiceUpload(event) {
+      const file = event.target.files?.[0];
+      if (!file || !activeModalPrId) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        const base64 = dataUrl.split(',')[1];
+        runCheck(activeModalPrId, { base64, mimeType: file.type || 'image/jpeg' });
+      };
+      reader.readAsDataURL(file);
+    }
+
+    const modelSelect = document.getElementById('modelSelect');
+    try {
+      const saved = localStorage.getItem('HR_PR_MODEL');
+      if ([...(modelSelect.options || [])].some(o => o.value === saved)) modelSelect.value = saved;
+    } catch (e) {}
+    modelSelect.onchange = () => {
+      try { localStorage.setItem('HR_PR_MODEL', modelSelect.value); } catch (e) {}
+    };
+    document.getElementById('dateFilter').onchange = () => loadPRs();
+
+    // Initial load
     loadPRs();
   </script>
 </body>
