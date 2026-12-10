@@ -19,8 +19,10 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const { ZOHO_ORG_ID, ZOHO_DC = 'in', GEMINI_API_KEY } = process.env;
-  if (!GEMINI_API_KEY) {
+  const { ZOHO_ORG_ID, ZOHO_DC = 'in' } = process.env;
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+
+  if (!apiKey) {
     return res.status(400).json({ error: 'Missing GEMINI_API_KEY environment variable on Vercel.' });
   }
 
@@ -103,37 +105,49 @@ Return ONLY valid JSON:
   "total_diff": 0
 }`;
 
-    const requestBody = JSON.stringify({
+    const payloadObj = {
       contents: [
         {
+          role: 'user',
           parts: [
             { text: prompt },
-            { inline_data: { mime_type: mimeType, data: fileBase64 } }
+            {
+              inlineData: {
+                mimeType: mimeType,
+                data: fileBase64
+              }
+            }
           ]
         }
       ],
       generationConfig: {
-        response_mime_type: 'application/json',
+        responseMimeType: 'application/json',
         temperature: 0.1
       }
-    });
+    };
 
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    const isVertexKey = apiKey.startsWith('AQ.');
+    const endpoints = isVertexKey
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`
+        ];
+
     let rawText = null;
     let lastError = null;
 
-    for (const model of models) {
-      const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': GEMINI_API_KEY.trim()
-          },
-          body: requestBody
-        }
-      );
+    for (const url of endpoints) {
+      const geminiRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payloadObj)
+      });
       const geminiJson = await geminiRes.json();
       rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || null;
       if (rawText) break;
@@ -144,7 +158,8 @@ Return ONLY valid JSON:
       return res.status(502).json({ error: `Gemini AI error: ${lastError}` });
     }
 
-    const parsed = JSON.parse(rawText);
+    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    const parsed = JSON.parse(cleanedJson);
     return res.status(200).json(parsed);
   } catch (err) {
     return res.status(500).json({ error: err.message });
