@@ -25,17 +25,17 @@ export default async function handler(req, res) {
 
   const { ZOHO_ORG_ID, ZOHO_DC = 'in' } = process.env;
   const { pr, customImageBase64, customMimeType, inventoryMaster = [], overrideApiKey } = req.body || {};
-  const apiKey = (overrideApiKey || process.env.GEMINI_API_KEY || '').trim();
 
-  if (!apiKey) {
-    return res.status(400).json({ error: 'Missing GEMINI_API_KEY. Paste your free Google AI Studio key in the top AI Key button.' });
-  }
+  // Support free no-billing keys: OpenRouter (sk-or-...), Groq (gsk_...), or AI Studio (AIza...)
+  const rawKey = (overrideApiKey || process.env.OPENROUTER_API_KEY || process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+  const isUsableAiKey = rawKey && !rawKey.startsWith('AQ.');
 
   try {
     if (!pr) return res.status(400).json({ error: 'Missing PR payload.' });
 
     let fileBase64 = customImageBase64 || null;
     let mimeType = customMimeType || 'image/jpeg';
+    let fileName = pr.documents?.[0]?.file_name || 'invoice.jpg';
 
     if (!fileBase64) {
       if (!pr.documents || pr.documents.length === 0) {
@@ -44,6 +44,7 @@ export default async function handler(req, res) {
       const accessToken = await getZohoAccessToken();
       const headers = { Authorization: `Zoho-oauthtoken ${accessToken}` };
       const doc = pr.documents[0];
+      fileName = doc.file_name || fileName;
       const invBase = `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
 
       const candidateUrls = [
@@ -68,7 +69,17 @@ export default async function handler(req, res) {
 
       const arrayBuf = await docRes.arrayBuffer();
       fileBase64 = Buffer.from(arrayBuf).toString('base64');
-      mimeType = detectMimeType(docRes.headers.get('content-type'), doc.file_name || '', fileBase64);
+      mimeType = detectMimeType(docRes.headers.get('content-type'), fileName, fileBase64);
+    }
+
+    // If no free AI Vision key is configured, return the downloaded invoice so browser OCR processes it with 0 API keys
+    if (!isUsableAiKey) {
+      return res.status(200).json({
+        fallback_browser_ocr: true,
+        file_base64: fileBase64,
+        mime_type: mimeType,
+        file_name: fileName
+      });
     }
 
     const prompt = `You are an expert warehouse Purchase Receive (PR) auditor for HomeRun Commerce Private Limited.
@@ -84,9 +95,9 @@ ${JSON.stringify({
 }, null, 2)}
 
 CATALOG SKU REFERENCE:
-${JSON.stringify(inventoryMaster.slice(0, 400))}
+${JSON.stringify(inventoryMaster.slice(0, 350))}
 
-Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching this exact schema:
+Return ONLY raw valid JSON (no markdown fences, no extra text) matching this exact schema:
 {
   "invoice_number": "INV-XXXX",
   "vendor_name": "Supplier Name",
@@ -109,55 +120,110 @@ Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching t
   "total_diff": 0
 }`;
 
-    // Always use the free Gemini Developer API (generativelanguage.googleapis.com) — no Google Cloud billing required
-    const payloadObj = {
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inline_data: {
-                mime_type: mimeType,
-                data: fileBase64
-              }
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.1
-      }
-    };
-
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
+    const dataUrl = `data:${mimeType};base64,${fileBase64}`;
     let rawText = null;
     const errors = [];
 
-    for (const model of models) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const geminiRes = await fetch(url, {
+    // 1. OpenRouter Free Vision (sk-or-...) — 100% free, no credit card required
+    if (rawKey.startsWith('sk-or-')) {
+      const orModels = [
+        'google/gemma-4-31b-it:free',
+        'nvidia/nemotron-3.5-super-vl:free',
+        'openrouter/free'
+      ];
+      for (const model of orModels) {
+        const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${rawKey}`,
+            'HTTP-Referer': 'https://homerun-pr-verifier.vercel.app',
+            'X-Title': 'HomeRun PR Verifier'
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: dataUrl } }
+                ]
+              }
+            ]
+          })
+        });
+        const json = await resp.json();
+        rawText = json?.choices?.[0]?.message?.content || null;
+        if (rawText) break;
+        errors.push(`[OpenRouter ${model}] ${json?.error?.message || resp.status}`);
+      }
+    }
+    // 2. Groq Free Vision (gsk_...) — 100% free tier, no credit card required
+    else if (rawKey.startsWith('gsk_')) {
+      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
+          Authorization: `Bearer ${rawKey}`
         },
-        body: JSON.stringify(payloadObj)
+        body: JSON.stringify({
+          model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+          temperature: 0.1,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: dataUrl } }
+              ]
+            }
+          ]
+        })
       });
-      const geminiJson = await geminiRes.json();
-      rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || null;
-      if (rawText) break;
-      const errMsg = geminiJson?.error?.message || JSON.stringify(geminiJson);
-      errors.push(`[${model} ${geminiRes.status}] ${errMsg}`);
+      const json = await resp.json();
+      rawText = json?.choices?.[0]?.message?.content || null;
+      if (!rawText) {
+        errors.push(`[Groq] ${json?.error?.message || resp.status}`);
+      }
+    }
+    // 3. Google AI Studio Free Key (AIza...)
+    else {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(rawKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: fileBase64 } }] }],
+            generationConfig: { temperature: 0.1 }
+          })
+        }
+      );
+      const json = await resp.json();
+      rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || null;
+      if (!rawText) {
+        errors.push(`[Gemini] ${json?.error?.message || resp.status}`);
+      }
     }
 
+    // If external AI failed or hit rate limit, seamlessly fall back to built-in Browser OCR instead of failing!
     if (!rawText) {
-      return res.status(502).json({ error: `Gemini API failed: ${errors.join(' | ')}` });
+      return res.status(200).json({
+        fallback_browser_ocr: true,
+        ai_warning: errors.join(' | '),
+        file_base64: fileBase64,
+        mime_type: mimeType,
+        file_name: fileName
+      });
     }
 
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
     const cleanedJson = jsonMatch ? jsonMatch[0] : rawText;
     const parsed = JSON.parse(cleanedJson);
+    parsed.file_base64 = fileBase64;
+    parsed.mime_type = mimeType;
     return res.status(200).json(parsed);
   } catch (err) {
     return res.status(500).json({ error: err.message });

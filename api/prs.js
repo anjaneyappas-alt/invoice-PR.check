@@ -33,7 +33,6 @@ export default async function handler(req, res) {
     }
 
     const allPrs = prJson.purchasereceives || [];
-
     const hoursWindow = Number(req.query.hours || 15);
     let targetPrs = allPrs;
 
