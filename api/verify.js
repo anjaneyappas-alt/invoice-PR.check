@@ -1,6 +1,6 @@
 import { getZohoAccessToken } from './_zohoAuth.js';
 
-function detectMimeType(contentType, fileName = '') {
+function detectMimeType(contentType, fileName = '', base64Data = '') {
   const ct = (contentType || '').split(';')[0].trim().toLowerCase();
   if (ct && ct !== 'application/octet-stream' && ct !== 'binary/octet-stream') {
     return ct;
@@ -9,6 +9,10 @@ function detectMimeType(contentType, fileName = '') {
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (base64Data.startsWith('JVBERi0')) return 'application/pdf';
+  if (base64Data.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (base64Data.startsWith('UklGR')) return 'image/webp';
   return 'image/jpeg';
 }
 
@@ -24,7 +28,7 @@ export default async function handler(req, res) {
   const apiKey = (overrideApiKey || process.env.GEMINI_API_KEY || '').trim();
 
   if (!apiKey) {
-    return res.status(400).json({ error: 'Missing GEMINI_API_KEY. Set it in Vercel Env Vars or paste it in the top API Key box.' });
+    return res.status(400).json({ error: 'Missing GEMINI_API_KEY. Paste your free Google AI Studio key in the top AI Key button.' });
   }
 
   try {
@@ -64,7 +68,7 @@ export default async function handler(req, res) {
 
       const arrayBuf = await docRes.arrayBuffer();
       fileBase64 = Buffer.from(arrayBuf).toString('base64');
-      mimeType = detectMimeType(docRes.headers.get('content-type'), doc.file_name || '');
+      mimeType = detectMimeType(docRes.headers.get('content-type'), doc.file_name || '', fileBase64);
     }
 
     const prompt = `You are an expert warehouse Purchase Receive (PR) auditor for HomeRun Commerce Private Limited.
@@ -105,7 +109,7 @@ Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching t
   "total_diff": 0
 }`;
 
-    // Compatible with both Vertex AI Express (AQ.*) and AI Studio (AIza*) without unsupported v1 fields
+    // Always use the free Gemini Developer API (generativelanguage.googleapis.com) — no Google Cloud billing required
     const payloadObj = {
       contents: [
         {
@@ -113,8 +117,8 @@ Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching t
           parts: [
             { text: prompt },
             {
-              inlineData: {
-                mimeType: mimeType,
+              inline_data: {
+                mime_type: mimeType,
                 data: fileBase64
               }
             }
@@ -126,39 +130,31 @@ Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching t
       }
     };
 
-    const isVertexKey = apiKey.startsWith('AQ.');
-    const endpoints = isVertexKey
-      ? [
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash-001:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
-        ]
-      : [
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`
-        ];
-
+    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
     let rawText = null;
     const errors = [];
 
-    for (const url of endpoints) {
+    for (const model of models) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const geminiRes = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
         body: JSON.stringify(payloadObj)
       });
       const geminiJson = await geminiRes.json();
       rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || null;
       if (rawText) break;
       const errMsg = geminiJson?.error?.message || JSON.stringify(geminiJson);
-      errors.push(`[${geminiRes.status}] ${errMsg}`);
+      errors.push(`[${model} ${geminiRes.status}] ${errMsg}`);
     }
 
     if (!rawText) {
       return res.status(502).json({ error: `Gemini API failed: ${errors.join(' | ')}` });
     }
 
-    // Extract JSON object cleanly even if wrapped in markdown fences
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
     const cleanedJson = jsonMatch ? jsonMatch[0] : rawText;
     const parsed = JSON.parse(cleanedJson);
