@@ -21,7 +21,9 @@ export default async function handler(req, res) {
 
     const url = new URL(`https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives`);
     url.searchParams.set('organization_id', ZOHO_ORG_ID);
-    url.searchParams.set('date_after', date30DaysAgo);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : '';
+    url.searchParams.set('date_after', date ? new Date(Date.parse(date) - 86400000).toISOString().split('T')[0] : date30DaysAgo);
+    url.searchParams.set('per_page', '200');
     url.searchParams.set('sort_column', 'created_time');
     url.searchParams.set('sort_order', 'D');
 
@@ -36,7 +38,9 @@ export default async function handler(req, res) {
     const hoursWindow = Number(req.query.hours || 15);
     let targetPrs = allPrs;
 
-    if (allPrs.length > 0 && req.query.all !== 'true') {
+    if (date) {
+      targetPrs = allPrs.filter(p => p.date === date);
+    } else if (allPrs.length > 0 && req.query.all !== 'true') {
       const timestamps = allPrs
         .map(p => Date.parse(p.created_time || p.date))
         .filter(t => !Number.isNaN(t));
