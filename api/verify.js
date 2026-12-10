@@ -27,7 +27,7 @@ export default async function handler(req, res) {
 
     // Fetch attached document from Zoho if no custom image was uploaded
     if (!fileBase64) {
-      if (!pr.documents || pr.documents.length === 0) {
+      if ((!pr.documents || pr.documents.length === 0) && !pr.has_attachment) {
         return res.status(400).json({ error: 'No invoice image/PDF attached to this Purchase Receive in Zoho.' });
       }
       const tokenRes = await fetch(`https://accounts.zoho.${ZOHO_DC}/oauth/v2/token`, {
@@ -43,20 +43,39 @@ export default async function handler(req, res) {
       const tokenData = await tokenRes.json();
       const accessToken = tokenData.access_token;
 
-      const doc = pr.documents[0];
-      const base = pr.api_base || `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
-      const docUrl = `${base}/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`;
-      const docRes = await fetch(docUrl, {
-        headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
-      });
-      if (!docRes.ok) {
-        return res.status(502).json({ error: 'Failed to download attached invoice from Zoho.' });
+      const doc = pr.documents?.[0];
+      const base = pr.api_base || `https://www.zohoapis.${ZOHO_DC}/books/v3`;
+
+      // Try multiple Zoho attachment download endpoints (Books & Inventory formats)
+      const candidateUrls = [];
+      if (doc?.document_id) {
+        candidateUrls.push(`${base}/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`);
+        candidateUrls.push(`https://www.zohoapis.${ZOHO_DC}/books/v3/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`);
+        candidateUrls.push(`https://www.zohoapis.${ZOHO_DC}/inventory/v1/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`);
       }
+      candidateUrls.push(`${base}/purchasereceives/${pr.purchasereceive_id}/attachment?organization_id=${ZOHO_ORG_ID}`);
+
+      let docRes = null;
+      for (const url of candidateUrls) {
+        const attempt = await fetch(url, {
+          headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
+        });
+        const ct = attempt.headers.get('content-type') || '';
+        if (attempt.ok && !ct.includes('application/json')) {
+          docRes = attempt;
+          break;
+        }
+      }
+
+      if (!docRes) {
+        return res.status(502).json({ error: 'Failed to download attached invoice from Zoho (check ZohoBooks.documents.READ scope).' });
+      }
+
       const arrayBuf = await docRes.arrayBuffer();
       fileBase64 = Buffer.from(arrayBuf).toString('base64');
       const ct = docRes.headers.get('content-type');
       if (ct) mimeType = ct.split(';')[0];
-      else if ((doc.file_name || '').toLowerCase().endsWith('.pdf')) mimeType = 'application/pdf';
+      else if ((doc?.file_name || '').toLowerCase().endsWith('.pdf')) mimeType = 'application/pdf';
     }
 
     const prompt = `You are an expert warehouse Purchase Receive (PR) auditor for HomeRun Commerce Private Limited.

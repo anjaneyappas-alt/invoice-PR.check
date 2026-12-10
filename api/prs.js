@@ -33,16 +33,20 @@ export default async function handler(req, res) {
     }
     const accessToken = tokenData.access_token;
 
-    // 1. Try Zoho Inventory v1
+    const dateFilter = req.query.date || new Date().toISOString().split('T')[0];
+
+    // 1. Try Zoho Inventory v1 sorted descending (latest first)
     const invBase = `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
-    const invRes = await fetch(`${invBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&per_page=50`, {
+    const invUrl = `${invBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&sort_column=created_time&sort_order=D&per_page=50`;
+    const invRes = await fetch(invUrl, {
       headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
     });
     const invJson = await invRes.json();
 
-    // 2. Try Zoho Books v3
+    // 2. Try Zoho Books v3 sorted descending (latest first)
     const booksBase = `https://www.zohoapis.${ZOHO_DC}/books/v3`;
-    const booksRes = await fetch(`${booksBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&per_page=50`, {
+    const booksUrl = `${booksBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&sort_column=created_time&sort_order=D&per_page=50`;
+    const booksRes = await fetch(booksUrl, {
       headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
     });
     const booksJson = await booksRes.json();
@@ -55,39 +59,45 @@ export default async function handler(req, res) {
       allPrs = booksJson.purchasereceives;
     }
 
-    // Fetch organizations if empty to surface Org ID / scope diagnostics
-    let orgsDebug = null;
-    if (allPrs.length === 0) {
-      const orgRes = await fetch(`${invBase}/organizations`, {
-        headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
-      });
-      orgsDebug = await orgRes.json();
-    }
+    // Sort descending by PR number / created_time / date so newest PR is always at top
+    allPrs.sort((a, b) => {
+      const numA = String(a.purchasereceive_number || a.receive_number || '');
+      const numB = String(b.purchasereceive_number || b.receive_number || '');
+      return numB.localeCompare(numA, undefined, { numeric: true });
+    });
 
-    const dateFilter = req.query.date || '';
+    // Filter to selected date if matches exist, otherwise show the latest 25 PRs
     const filtered = (req.query.all === 'true' || !dateFilter)
       ? allPrs
       : allPrs.filter(pr => pr.date === dateFilter);
-    const targetPrs = filtered.length > 0 ? filtered : allPrs.slice(0, 30);
+    const targetPrs = filtered.length > 0 ? filtered : allPrs.slice(0, 25);
 
     const detailedPrs = await Promise.all(
       targetPrs.map(async (pr) => {
+        const prId = pr.purchasereceive_id || pr.receive_id;
         try {
           const detailRes = await fetch(
-            `${apiBase}/purchasereceives/${pr.purchasereceive_id}?organization_id=${ZOHO_ORG_ID}`,
+            `${apiBase}/purchasereceives/${prId}?organization_id=${ZOHO_ORG_ID}`,
             { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
           );
           const detailJson = await detailRes.json();
-          const full = detailJson.purchasereceive || pr;
+          const full = detailJson.purchasereceive || detailJson.receive || pr;
           const docs = full.documents || [];
+          const prNumber =
+            full.purchasereceive_number ||
+            full.receive_number ||
+            pr.purchasereceive_number ||
+            pr.receive_number ||
+            prId;
+
           return {
             api_base: apiBase,
-            purchasereceive_id: full.purchasereceive_id,
-            purchasereceive_number: full.purchasereceive_number,
+            purchasereceive_id: prId,
+            purchasereceive_number: prNumber,
             purchaseorder_number: full.purchaseorder_number || pr.purchaseorder_number || '-',
-            date: full.date,
-            vendor_name: full.vendor_name,
-            status: (full.status || 'RECEIVED').toUpperCase(),
+            date: full.date || pr.date,
+            vendor_name: full.vendor_name || pr.vendor_name,
+            status: (full.status || pr.status || 'RECEIVED').toUpperCase(),
             billed_status: full.billed_status || pr.billed_status || 'unbilled',
             total_quantity: (full.line_items || []).reduce((sum, li) => sum + Number(li.quantity || 0), 0),
             line_items: (full.line_items || []).map((li) => ({
@@ -103,10 +113,23 @@ export default async function handler(req, res) {
               file_name: d.file_name,
               file_type: d.file_type
             })),
-            has_attachment: docs.length > 0
+            has_attachment: docs.length > 0 || Boolean(full.attachment_name)
           };
         } catch (err) {
-          return { ...pr, api_base: apiBase, line_items: [], documents: [], has_attachment: false };
+          return {
+            api_base: apiBase,
+            purchasereceive_id: prId,
+            purchasereceive_number: pr.purchasereceive_number || pr.receive_number || prId,
+            purchaseorder_number: pr.purchaseorder_number || '-',
+            date: pr.date,
+            vendor_name: pr.vendor_name,
+            status: (pr.status || 'RECEIVED').toUpperCase(),
+            billed_status: pr.billed_status || 'unbilled',
+            total_quantity: 0,
+            line_items: [],
+            documents: [],
+            has_attachment: false
+          };
         }
       })
     );
@@ -115,17 +138,7 @@ export default async function handler(req, res) {
       date: dateFilter,
       api_used: apiBase,
       count: detailedPrs.length,
-      purchasereceives: detailedPrs,
-      debug: detailedPrs.length === 0 ? {
-        inv_code: invJson.code,
-        inv_msg: invJson.message,
-        books_code: booksJson.code,
-        books_msg: booksJson.message,
-        available_orgs: (orgsDebug?.organizations || []).map(o => ({
-          organization_id: o.organization_id,
-          name: o.name
-        }))
-      } : undefined
+      purchasereceives: detailedPrs
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
