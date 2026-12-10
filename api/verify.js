@@ -20,14 +20,14 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const { ZOHO_ORG_ID, ZOHO_DC = 'in' } = process.env;
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const { pr, customImageBase64, customMimeType, inventoryMaster = [], overrideApiKey } = req.body || {};
+  const apiKey = (overrideApiKey || process.env.GEMINI_API_KEY || '').trim();
 
   if (!apiKey) {
-    return res.status(400).json({ error: 'Missing GEMINI_API_KEY environment variable on Vercel.' });
+    return res.status(400).json({ error: 'Missing GEMINI_API_KEY. Set it in Vercel Env Vars or paste it in the top API Key box.' });
   }
 
   try {
-    const { pr, customImageBase64, customMimeType, inventoryMaster = [] } = req.body;
     if (!pr) return res.status(400).json({ error: 'Missing PR payload.' });
 
     let fileBase64 = customImageBase64 || null;
@@ -82,11 +82,11 @@ ${JSON.stringify({
 CATALOG SKU REFERENCE:
 ${JSON.stringify(inventoryMaster.slice(0, 400))}
 
-Return ONLY valid JSON:
+Return ONLY raw valid JSON (no markdown, no explanation outside JSON) matching this exact schema:
 {
   "invoice_number": "INV-XXXX",
   "vendor_name": "Supplier Name",
-  "is_match": true or false,
+  "is_match": true,
   "difference_count": 0,
   "summary": "Plain-English summary comparing invoice items, quantities, subtotal, and GST against the PR.",
   "lines": [
@@ -97,7 +97,7 @@ Return ONLY valid JSON:
       "inv_qty": 1,
       "pr_qty": 1,
       "diff": 0,
-      "status": "MATCH" or "VARIANCE"
+      "status": "MATCH"
     }
   ],
   "total_inv_qty": 0,
@@ -105,6 +105,7 @@ Return ONLY valid JSON:
   "total_diff": 0
 }`;
 
+    // Compatible with both Vertex AI Express (AQ.*) and AI Studio (AIza*) without unsupported v1 fields
     const payloadObj = {
       contents: [
         {
@@ -121,7 +122,6 @@ Return ONLY valid JSON:
         }
       ],
       generationConfig: {
-        responseMimeType: 'application/json',
         temperature: 0.1
       }
     };
@@ -130,9 +130,8 @@ Return ONLY valid JSON:
     const endpoints = isVertexKey
       ? [
           `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash-001:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
         ]
       : [
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -140,7 +139,7 @@ Return ONLY valid JSON:
         ];
 
     let rawText = null;
-    let lastError = null;
+    const errors = [];
 
     for (const url of endpoints) {
       const geminiRes = await fetch(url, {
@@ -151,14 +150,17 @@ Return ONLY valid JSON:
       const geminiJson = await geminiRes.json();
       rawText = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || null;
       if (rawText) break;
-      lastError = geminiJson?.error?.message || JSON.stringify(geminiJson);
+      const errMsg = geminiJson?.error?.message || JSON.stringify(geminiJson);
+      errors.push(`[${geminiRes.status}] ${errMsg}`);
     }
 
     if (!rawText) {
-      return res.status(502).json({ error: `Gemini AI error: ${lastError}` });
+      return res.status(502).json({ error: `Gemini API failed: ${errors.join(' | ')}` });
     }
 
-    const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    // Extract JSON object cleanly even if wrapped in markdown fences
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const cleanedJson = jsonMatch ? jsonMatch[0] : rawText;
     const parsed = JSON.parse(cleanedJson);
     return res.status(200).json(parsed);
   } catch (err) {

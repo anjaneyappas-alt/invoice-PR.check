@@ -52,6 +52,11 @@
         Sync Zoho
       </button>
 
+      <button onclick="configureApiKey()" id="btnApiKey" title="Set or update Gemini API Key without redeploying" class="text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5 text-amber-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+        <span id="apiKeyLabel">AI Key</span>
+      </button>
+
       <button onclick="checkAllPending()" id="btnCheckAll" class="text-xs font-semibold px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow-sm flex items-center gap-1.5">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         Check All Pending
@@ -438,9 +443,11 @@
       }
 
       try {
+        const savedKey = localStorage.getItem('GEMINI_API_KEY_OVERRIDE') || '';
         const payload = {
           pr,
-          inventoryMaster: INVENTORY_MASTER.slice(0, 300)
+          inventoryMaster: INVENTORY_MASTER.slice(0, 300),
+          overrideApiKey: savedKey || undefined
         };
         if (customFile) {
           payload.customImageBase64 = customFile.base64;
@@ -605,6 +612,27 @@
       reader.readAsDataURL(file);
     }
 
+    function updateApiKeyLabel() {
+      const k = localStorage.getItem('GEMINI_API_KEY_OVERRIDE');
+      const lbl = document.getElementById('apiKeyLabel');
+      if (lbl) lbl.textContent = k ? `AI Key (${k.slice(0, 6)}...)` : 'AI Key (Env)';
+    }
+
+    function configureApiKey() {
+      const current = localStorage.getItem('GEMINI_API_KEY_OVERRIDE') || '';
+      const next = prompt('Paste your Gemini API Key (AIzaSy... from Google AI Studio or AQ... from Vertex AI). Leave blank to use Vercel Env Var:', current);
+      if (next === null) return;
+      if (next.trim()) {
+        localStorage.setItem('GEMINI_API_KEY_OVERRIDE', next.trim());
+        showBanner('Saved Gemini API Key in browser — click Check on any PR to test immediately.', 'info');
+      } else {
+        localStorage.removeItem('GEMINI_API_KEY_OVERRIDE');
+        showBanner('Cleared browser API Key override — using Vercel Environment Variable.', 'info');
+      }
+      updateApiKeyLabel();
+    }
+
+    updateApiKeyLabel();
     // Initial load
     loadPRs();
   </script>
