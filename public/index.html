@@ -306,6 +306,9 @@
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         prs = data.purchasereceives || [];
+        if (prs.length === 0 && data.debug) {
+          showBanner(`Zoho returned 0 PRs — Inventory msg: "${data.debug.inv_msg || 'none'}" | Books msg: "${data.debug.books_msg || 'none'}"`, 'warn');
+        }
         auditState = {};
         renderTable();
       } catch (err) {

@@ -44,7 +44,8 @@ export default async function handler(req, res) {
       const accessToken = tokenData.access_token;
 
       const doc = pr.documents[0];
-      const docUrl = `https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`;
+      const base = pr.api_base || `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
+      const docUrl = `${base}/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`;
       const docRes = await fetch(docUrl, {
         headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
       });

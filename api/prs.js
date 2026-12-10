@@ -17,7 +17,6 @@ export default async function handler(req, res) {
   }
 
   try {
-    // 1. Refresh Zoho OAuth Access Token
     const tokenRes = await fetch(`https://accounts.zoho.${ZOHO_DC}/oauth/v2/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -34,33 +33,55 @@ export default async function handler(req, res) {
     }
     const accessToken = tokenData.access_token;
 
-    // 2. Fetch Purchase Receives from Zoho Inventory
-    const dateFilter = req.query.date || new Date().toISOString().split('T')[0];
-    const listUrl = `https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives?organization_id=${ZOHO_ORG_ID}&sort_column=date&sort_order=D&per_page=50`;
-    const listRes = await fetch(listUrl, {
+    // 1. Try Zoho Inventory v1
+    const invBase = `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
+    const invRes = await fetch(`${invBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&per_page=50`, {
       headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
     });
-    const listJson = await listRes.json();
-    const allPrs = listJson.purchasereceives || [];
+    const invJson = await invRes.json();
 
-    // Filter by date if requested (or return today's / latest if none match today)
-    const filtered = req.query.all === 'true'
+    // 2. Try Zoho Books v3
+    const booksBase = `https://www.zohoapis.${ZOHO_DC}/books/v3`;
+    const booksRes = await fetch(`${booksBase}/purchasereceives?organization_id=${ZOHO_ORG_ID}&per_page=50`, {
+      headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
+    });
+    const booksJson = await booksRes.json();
+
+    let apiBase = invBase;
+    let allPrs = invJson.purchasereceives || [];
+
+    if (allPrs.length === 0 && (booksJson.purchasereceives || []).length > 0) {
+      apiBase = booksBase;
+      allPrs = booksJson.purchasereceives;
+    }
+
+    // Fetch organizations if empty to surface Org ID / scope diagnostics
+    let orgsDebug = null;
+    if (allPrs.length === 0) {
+      const orgRes = await fetch(`${invBase}/organizations`, {
+        headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }
+      });
+      orgsDebug = await orgRes.json();
+    }
+
+    const dateFilter = req.query.date || '';
+    const filtered = (req.query.all === 'true' || !dateFilter)
       ? allPrs
       : allPrs.filter(pr => pr.date === dateFilter);
-    const targetPrs = filtered.length > 0 ? filtered : allPrs.slice(0, 20);
+    const targetPrs = filtered.length > 0 ? filtered : allPrs.slice(0, 30);
 
-    // 3. Hydrate line items and attachment metadata for each PR
     const detailedPrs = await Promise.all(
       targetPrs.map(async (pr) => {
         try {
           const detailRes = await fetch(
-            `https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives/${pr.purchasereceive_id}?organization_id=${ZOHO_ORG_ID}`,
+            `${apiBase}/purchasereceives/${pr.purchasereceive_id}?organization_id=${ZOHO_ORG_ID}`,
             { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
           );
           const detailJson = await detailRes.json();
           const full = detailJson.purchasereceive || pr;
           const docs = full.documents || [];
           return {
+            api_base: apiBase,
             purchasereceive_id: full.purchasereceive_id,
             purchasereceive_number: full.purchasereceive_number,
             purchaseorder_number: full.purchaseorder_number || pr.purchaseorder_number || '-',
@@ -85,20 +106,26 @@ export default async function handler(req, res) {
             has_attachment: docs.length > 0
           };
         } catch (err) {
-          return {
-            ...pr,
-            line_items: [],
-            documents: [],
-            has_attachment: false
-          };
+          return { ...pr, api_base: apiBase, line_items: [], documents: [], has_attachment: false };
         }
       })
     );
 
     return res.status(200).json({
       date: dateFilter,
+      api_used: apiBase,
       count: detailedPrs.length,
-      purchasereceives: detailedPrs
+      purchasereceives: detailedPrs,
+      debug: detailedPrs.length === 0 ? {
+        inv_code: invJson.code,
+        inv_msg: invJson.message,
+        books_code: booksJson.code,
+        books_msg: booksJson.message,
+        available_orgs: (orgsDebug?.organizations || []).map(o => ({
+          organization_id: o.organization_id,
+          name: o.name
+        }))
+      } : undefined
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
