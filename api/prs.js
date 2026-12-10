@@ -22,24 +22,37 @@ export default async function handler(req, res) {
     const url = new URL(`https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives`);
     url.searchParams.set('organization_id', ZOHO_ORG_ID);
     const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : '';
-    url.searchParams.set('date_after', date ? new Date(Date.parse(date) - 86400000).toISOString().split('T')[0] : date30DaysAgo);
+    // With a chosen date, filter here instead of relying on Zoho's date parameters
+    if (!date) url.searchParams.set('date_after', date30DaysAgo);
     url.searchParams.set('per_page', '200');
     url.searchParams.set('sort_column', 'created_time');
     url.searchParams.set('sort_order', 'D');
 
-    const prRes = await fetch(url.toString(), { headers });
-    const prJson = await prRes.json();
+    const allPrs = [];
+    for (let page = 1; page <= 5; page++) {
+      url.searchParams.set('page', String(page));
+      const prRes = await fetch(url.toString(), { headers });
+      const prJson = await prRes.json();
 
-    if (!prJson.purchasereceives) {
-      return res.status(502).json({ error: 'Zoho Purchase Receives API error', details: prJson });
+      if (!prJson.purchasereceives) {
+        return res.status(502).json({ error: 'Zoho Purchase Receives API error', details: prJson });
+      }
+      allPrs.push(...prJson.purchasereceives);
+
+      // Stop once we have gone further back than the chosen date
+      const passedDate = prJson.purchasereceives.some(p => p.date < date);
+      if (!date || passedDate || !prJson.page_context?.has_more_page) break;
     }
-
-    const allPrs = prJson.purchasereceives || [];
     const hoursWindow = Number(req.query.hours || 15);
     let targetPrs = allPrs;
 
     if (date) {
       targetPrs = allPrs.filter(p => p.date === date);
+      // Nothing on that day: show the most recent day that has PRs
+      if (!targetPrs.length) {
+        const latestDate = allPrs.map(p => p.date).sort().pop();
+        targetPrs = allPrs.filter(p => p.date === latestDate);
+      }
     } else if (allPrs.length > 0 && req.query.all !== 'true') {
       const timestamps = allPrs
         .map(p => Date.parse(p.created_time || p.date))
