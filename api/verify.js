@@ -16,6 +16,9 @@ function detectMimeType(contentType, fileName = '', base64Data = '') {
   return 'image/jpeg';
 }
 
+// Free-tier models offered in the page dropdown. The first one is the default.
+const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -23,209 +26,145 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const { ZOHO_ORG_ID, ZOHO_DC = 'in' } = process.env;
-  const { pr, customImageBase64, customMimeType, inventoryMaster = [], overrideApiKey } = req.body || {};
-
-  // Support free no-billing keys: OpenRouter (sk-or-...), Groq (gsk_...), or AI Studio (AIza...)
-  const rawKey = (overrideApiKey || process.env.OPENROUTER_API_KEY || process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || '').trim();
-  const isUsableAiKey = rawKey && !rawKey.startsWith('AQ.');
+  const { ZOHO_ORG_ID, ZOHO_DC = 'in', GEMINI_API_KEY } = process.env;
+  const { pr, customImageBase64, customMimeType } = req.body || {};
+  const apiKey = (GEMINI_API_KEY || '').trim();
+  const model = MODELS.includes(req.body?.model) ? req.body.model : MODELS[0];
 
   try {
     if (!pr) return res.status(400).json({ error: 'Missing PR payload.' });
 
-    let fileBase64 = customImageBase64 || null;
-    let mimeType = customMimeType || 'image/jpeg';
-    let fileName = pr.documents?.[0]?.file_name || 'invoice.jpg';
-
-    if (!fileBase64) {
+    const files = [];
+    if (customImageBase64) {
+      files.push({ mime_type: customMimeType || 'image/jpeg', data: customImageBase64 });
+    } else {
       if (!pr.documents || pr.documents.length === 0) {
         return res.status(400).json({ error: 'No invoice image/PDF attached to this Purchase Receive in Zoho.' });
       }
       const accessToken = await getZohoAccessToken();
       const headers = { Authorization: `Zoho-oauthtoken ${accessToken}` };
-      const doc = pr.documents[0];
-      fileName = doc.file_name || fileName;
       const invBase = `https://www.zohoapis.${ZOHO_DC}/inventory/v1`;
 
-      const candidateUrls = [
-        `${invBase}/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`,
-        `${invBase}/purchasereceives/${pr.purchasereceive_id}/attachments/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`,
-        `${invBase}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`
-      ];
-
-      let docRes = null;
-      for (const url of candidateUrls) {
-        const attempt = await fetch(url, { headers });
-        const ct = attempt.headers.get('content-type') || '';
-        if (attempt.ok && !ct.includes('application/json')) {
-          docRes = attempt;
-          break;
+      // A PR can carry damage photos as well as the bill, so send up to 4 files
+      for (const doc of pr.documents.slice(0, 4)) {
+        const candidateUrls = [
+          `${invBase}/purchasereceives/${pr.purchasereceive_id}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`,
+          `${invBase}/purchasereceives/${pr.purchasereceive_id}/attachments/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`,
+          `${invBase}/documents/${doc.document_id}?organization_id=${ZOHO_ORG_ID}`
+        ];
+        for (const url of candidateUrls) {
+          const attempt = await fetch(url, { headers });
+          const ct = attempt.headers.get('content-type') || '';
+          if (attempt.ok && !ct.includes('application/json')) {
+            const data = Buffer.from(await attempt.arrayBuffer()).toString('base64');
+            files.push({ mime_type: detectMimeType(ct, doc.file_name || '', data), data });
+            break;
+          }
         }
       }
-
-      if (!docRes) {
+      if (!files.length) {
         return res.status(502).json({ error: 'Failed to download attached invoice from Zoho Inventory.' });
       }
-
-      const arrayBuf = await docRes.arrayBuffer();
-      fileBase64 = Buffer.from(arrayBuf).toString('base64');
-      mimeType = detectMimeType(docRes.headers.get('content-type'), fileName, fileBase64);
     }
 
-    // If no free AI Vision key is configured, return the downloaded invoice so browser OCR processes it with 0 API keys
-    if (!isUsableAiKey) {
-      return res.status(200).json({
-        fallback_browser_ocr: true,
-        file_base64: fileBase64,
-        mime_type: mimeType,
-        file_name: fileName
-      });
-    }
+    const fail = (why, status = 502) => res.status(status).json({ error: why });
+    if (!apiKey) return fail('GEMINI_API_KEY is not set in Vercel.', 400);
 
-    const prompt = `You are an expert warehouse Purchase Receive (PR) auditor for HomeRun Commerce Private Limited.
-Compare the attached supplier invoice image/PDF line-by-line against the Zoho Purchase Receive record below.
+    const prompt = `Read the supplier invoice in the attached files. Ignore files that are not invoices or delivery bills, such as photos of goods or damage; if none is a bill, return an empty lines list. For every item line on the bill, copy the description and billed quantity, and match it to one SKU from the Purchase Receive lines below.
+If no PR line clearly matches, set sku to "". Never guess. Do not include tax, freight or total rows.
+If the invoice unit differs from the PR unit (for example box vs pieces), keep the printed quantity and say so in note.
 
-PURCHASE RECEIVE DATA:
-${JSON.stringify({
-  pr_number: pr.purchasereceive_number,
-  po_number: pr.purchaseorder_number,
-  vendor_name: pr.vendor_name,
-  date: pr.date,
-  line_items: pr.line_items
-}, null, 2)}
+PR LINES:
+${JSON.stringify((pr.line_items || []).map(({ sku, name, quantity, unit }) => ({ sku, name, quantity, unit })))}
 
-CATALOG SKU REFERENCE:
-${JSON.stringify(inventoryMaster.slice(0, 350))}
+Return JSON only:
+{"invoice_number":"","vendor_name":"","lines":[{"invoice_item":"","sku":"","qty":0,"note":""}]}`;
 
-Return ONLY raw valid JSON (no markdown fences, no extra text) matching this exact schema:
-{
-  "invoice_number": "INV-XXXX",
-  "vendor_name": "Supplier Name",
-  "is_match": true,
-  "difference_count": 0,
-  "summary": "Plain-English summary comparing invoice items, quantities, subtotal, and GST against the PR.",
-  "lines": [
-    {
-      "inv_line": 1,
-      "invoice_item": "Item description as printed on invoice",
-      "pr_sku": "Matching PR SKU",
-      "inv_qty": 1,
-      "pr_qty": 1,
-      "diff": 0,
-      "status": "MATCH"
-    }
-  ],
-  "total_inv_qty": 0,
-  "total_pr_qty": 0,
-  "total_diff": 0
-}`;
-
-    const dataUrl = `data:${mimeType};base64,${fileBase64}`;
-    let rawText = null;
-    const errors = [];
-
-    // 1. OpenRouter Free Vision (sk-or-...) — 100% free, no credit card required
-    if (rawKey.startsWith('sk-or-')) {
-      const orModels = [
-        'google/gemma-4-31b-it:free',
-        'nvidia/nemotron-3.5-super-vl:free',
-        'openrouter/free'
-      ];
-      for (const model of orModels) {
-        const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${rawKey}`,
-            'HTTP-Referer': 'https://homerun-pr-verifier.vercel.app',
-            'X-Title': 'HomeRun PR Verifier'
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: prompt },
-                  { type: 'image_url', image_url: { url: dataUrl } }
-                ]
-              }
-            ]
-          })
-        });
-        const json = await resp.json();
-        rawText = json?.choices?.[0]?.message?.content || null;
-        if (rawText) break;
-        errors.push(`[OpenRouter ${model}] ${json?.error?.message || resp.status}`);
-      }
-    }
-    // 2. Groq Free Vision (gsk_...) — 100% free tier, no credit card required
-    else if (rawKey.startsWith('gsk_')) {
-      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${rawKey}`
-        },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
-          model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-          temperature: 0.1,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url: dataUrl } }
-              ]
-            }
-          ]
+          contents: [{ role: 'user', parts: [{ text: prompt }, ...files.map((f) => ({ inline_data: f }))] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            // Keep the larger models quick enough for Vercel's 30s limit
+            ...(['gemini-3.8-flash', 'gemini-4-hydrogen'].includes(model) && { thinkingConfig: { thinkingLevel: 'low' } })
+          }
         })
-      });
-      const json = await resp.json();
-      rawText = json?.choices?.[0]?.message?.content || null;
-      if (!rawText) {
-        errors.push(`[Groq] ${json?.error?.message || resp.status}`);
       }
-    }
-    // 3. Google AI Studio Free Key (AIza...)
-    else {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(rawKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: fileBase64 } }] }],
-            generationConfig: { temperature: 0.1 }
-          })
-        }
-      );
-      const json = await resp.json();
-      rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || null;
-      if (!rawText) {
-        errors.push(`[Gemini] ${json?.error?.message || resp.status}`);
-      }
+    );
+    const json = await resp.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('');
+    if (!rawText) return fail(`${model} ${resp.status}: ${json?.error?.message || 'empty reply'}`, resp.status === 429 ? 429 : 502);
+
+    const extracted = JSON.parse(rawText);
+    if (!Array.isArray(extracted.lines) || extracted.lines.length === 0) {
+      return fail('No invoice item lines found in the attached file(s).', 422);
     }
 
-    // If external AI failed or hit rate limit, seamlessly fall back to built-in Browser OCR instead of failing!
-    if (!rawText) {
-      return res.status(200).json({
-        fallback_browser_ocr: true,
-        ai_warning: errors.join(' | '),
-        file_base64: fileBase64,
-        mime_type: mimeType,
-        file_name: fileName
-      });
-    }
-
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    const cleanedJson = jsonMatch ? jsonMatch[0] : rawText;
-    const parsed = JSON.parse(cleanedJson);
-    parsed.file_base64 = fileBase64;
-    parsed.mime_type = mimeType;
-    return res.status(200).json(parsed);
+    const result = compare(pr, extracted);
+    result.summary += ` Checked with ${model}.`;
+    return res.status(200).json({ ...result, model });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
+}
+
+// The AI only reads and matches. All quantity checks are done here.
+function compare(pr, extracted) {
+  const clean = (v) => String(v ?? '').replace(/[<>]/g, '');
+  const num = (v) => Number(String(v ?? '').replace(/,/g, '')) || 0;
+  const key = (v) => String(v || '').trim().toUpperCase();
+
+  const prBySku = new Map();
+  for (const li of pr.line_items || []) {
+    const k = key(li.sku) || key(li.name);
+    const row = prBySku.get(k) || { sku: li.sku, name: li.name, qty: 0 };
+    row.qty += num(li.quantity);
+    prBySku.set(k, row);
+  }
+
+  const rows = new Map();
+  extracted.lines.forEach((l, i) => {
+    const k = prBySku.has(key(l.sku)) ? key(l.sku) : `unmatched-${i}`;
+    const row = rows.get(k) || { items: [], qty: 0 };
+    row.items.push(clean(l.invoice_item) + (l.note ? ` (${clean(l.note)})` : ''));
+    row.qty += num(l.qty);
+    rows.set(k, row);
+  });
+  for (const k of prBySku.keys()) {
+    if (!rows.has(k)) rows.set(k, { items: [], qty: 0 });
+  }
+
+  const lines = [...rows].map(([k, row], i) => {
+    const match = prBySku.get(k);
+    const prQty = match ? match.qty : 0;
+    const diff = Math.round((prQty - row.qty) * 1000) / 1000;
+    return {
+      inv_line: row.items.length ? i + 1 : '-',
+      invoice_item: row.items.join(' + ') || `${clean(match.name)} (not on invoice)`,
+      pr_sku: match ? clean(match.sku) || '-' : 'Not in PR',
+      inv_qty: row.qty,
+      pr_qty: prQty,
+      diff,
+      status: match && diff === 0 ? 'MATCH' : 'VARIANCE'
+    };
+  });
+
+  const count = lines.filter((l) => l.status === 'VARIANCE').length;
+  const totalInv = lines.reduce((s, l) => s + l.inv_qty, 0);
+  const totalPr = lines.reduce((s, l) => s + l.pr_qty, 0);
+  return {
+    invoice_number: clean(extracted.invoice_number),
+    vendor_name: clean(extracted.vendor_name),
+    is_match: count === 0,
+    difference_count: count,
+    summary: `Invoice ${clean(extracted.invoice_number) || '(number not read)'} vs ${clean(pr.purchasereceive_number)}: ${count} difference(s). Invoice qty ${totalInv}, PR qty ${totalPr}.`,
+    lines,
+    total_inv_qty: totalInv,
+    total_pr_qty: totalPr,
+    total_diff: Math.round((totalPr - totalInv) * 1000) / 1000
+  };
 }
