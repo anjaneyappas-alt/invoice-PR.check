@@ -33,7 +33,10 @@ export default async function handler(req, res) {
     const days = Math.min(Number(req.query.days) || 0, 30);
     const since = days ? new Date(Date.now() + 5.5 * 3600000 - (days - 1) * 86400000).toISOString().split('T')[0] : '';
 
-    for (let page = 1; page <= 25; page++) {
+    // Zoho's list rows don't always carry `date`; fall back to the other date fields
+    const dayOf = p => String(p.date || p.received_date || p.created_time || '').slice(0, 10);
+
+    for (let page = 1; page <= 10; page++) {
       url.searchParams.set('page', String(page));
       const prRes = await fetch(url.toString(), { headers });
       const prJson = await prRes.json();
@@ -44,20 +47,21 @@ export default async function handler(req, res) {
       allPrs.push(...prJson.purchasereceives);
 
       // Stop once we have gone further back than the chosen date
-      const passedDate = prJson.purchasereceives.some(p => p.date < (date || since));
-      if (passedDate || !prJson.page_context?.has_more_page) break;
+      const passedDate = prJson.purchasereceives.some(p => dayOf(p) && dayOf(p) < (date || since));
+      const dated = prJson.purchasereceives.some(p => dayOf(p));
+      if (!(date || since) || !dated || passedDate || !prJson.page_context?.has_more_page) break;
     }
     const hoursWindow = Number(req.query.hours || 15);
     let targetPrs = allPrs;
 
     if (since) {
-      targetPrs = allPrs.filter(p => p.date >= since);
+      targetPrs = allPrs.filter(p => dayOf(p) >= since);
     } else if (date) {
-      targetPrs = allPrs.filter(p => p.date === date);
+      targetPrs = allPrs.filter(p => dayOf(p) === date);
       // Nothing on that day: show the most recent day that has PRs
       if (!targetPrs.length) {
-        const latestDate = allPrs.map(p => p.date).sort().pop();
-        targetPrs = allPrs.filter(p => p.date === latestDate);
+        const latestDate = allPrs.map(dayOf).sort().pop();
+        targetPrs = latestDate ? allPrs.filter(p => dayOf(p) === latestDate) : allPrs.slice(0, 30);
       }
     } else if (allPrs.length > 0 && req.query.all !== 'true') {
       const timestamps = allPrs
@@ -158,6 +162,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       count: detailedPrs.length,
       total: targetPrs.length,
+      list_fields: Object.keys(allPrs[0] || {}).filter(k => /date|time/i.test(k)),
       next_offset: offset + part.length < targetPrs.length ? offset + part.length : null,
       purchasereceives: detailedPrs
     });
