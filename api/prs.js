@@ -84,6 +84,13 @@ export default async function handler(req, res) {
     // skip=PR-1,PR-2 leaves out PRs already checked, so no calls are spent on them.
     const skip = new Set(String(req.query.skip || '').split(',').map(s => s.trim()).filter(Boolean));
     targetPrs = targetPrs.filter(p => !skip.has(p.purchasereceive_number));
+    // list=1 returns only number, vendor and time: no per-PR Zoho calls
+    if (req.query.list) {
+      return res.status(200).json({
+        total: targetPrs.length,
+        rows: targetPrs.map(p => ({ pr: p.purchasereceive_number, vendor: p.vendor_name, date: dayOf(p), created_time: p.created_time || '' }))
+      });
+    }
     const offset = Math.max(0, Number(req.query.offset) || 0);
     const limit = Math.min(Number(req.query.limit) > 0 ? Number(req.query.limit) : 30, 30);
     const part = targetPrs.slice(offset, offset + limit);
