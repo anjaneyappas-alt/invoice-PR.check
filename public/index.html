@@ -308,6 +308,28 @@
       loadPRs();
     }
 
+    let loadRun = 0;
+
+    // The server sends 30 PRs at a time; pause between parts to stay under Zoho's per-minute limit
+    async function loadRest(offset, total, getPart, run) {
+      while (offset !== null && offset !== undefined) {
+        showBanner(`Showing ${prs.length} of ${total} PRs. Loading more…`);
+        await new Promise(r => setTimeout(r, 30000));
+        if (run !== loadRun || mode !== 'live') return;
+        try {
+          const part = await getPart(offset);
+          if (run !== loadRun) return;
+          prs = prs.concat(part.purchasereceives || []);
+          offset = part.next_offset;
+          renderTable();
+          if (offset === null) showBanner(`All ${prs.length} PRs loaded.`);
+        } catch (err) {
+          showBanner(`Loaded ${prs.length} of ${total} PRs. Zoho is busy; press Sync Zoho in a few minutes.`, 'warn');
+          return;
+        }
+      }
+    }
+
     async function loadPRs() {
       const tbody = document.getElementById('prTableBody');
       tbody.innerHTML = `<tr><td colspan="10" class="py-12 text-center text-slate-400">Loading Purchase Receives...</td></tr>`;
@@ -321,11 +343,18 @@
 
       try {
         const dateVal = document.getElementById('dateFilter').value;
-        const res = await fetch(`/api/prs?date=${encodeURIComponent(dateVal)}`);
-        if (!res.ok) throw new Error(`API returned ${res.status}`);
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
+        const run = ++loadRun;
+        const getPart = async (offset) => {
+          const res = await fetch(`/api/prs?date=${encodeURIComponent(dateVal)}&offset=${offset}`);
+          if (!res.ok) throw new Error(`API returned ${res.status}`);
+          const part = await res.json();
+          if (part.error) throw new Error(part.error);
+          return part;
+        };
+        const data = await getPart(0);
+        if (run !== loadRun) return;
         prs = data.purchasereceives || [];
+        loadRest(data.next_offset, data.total, getPart, run);
         if (prs.length === 0 && data.debug) {
           showBanner(`Zoho returned 0 PRs — Inventory msg: "${data.debug.inv_msg || 'none'}" | Books msg: "${data.debug.books_msg || 'none'}"`, 'warn');
         }

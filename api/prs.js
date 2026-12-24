@@ -75,9 +75,13 @@ export default async function handler(req, res) {
       }
     }
 
-    // Each PR needs its own Zoho call, and Zoho limits calls per minute. Pass next_offset back to get the rest.
+    // Each PR needs its own Zoho calls and Zoho blocks the whole organisation above its per-minute limit,
+    // so at most 30 are detailed per request. Pass next_offset back (after a pause) to get the rest.
+    // skip=PR-1,PR-2 leaves out PRs already checked, so no calls are spent on them.
+    const skip = new Set(String(req.query.skip || '').split(',').map(s => s.trim()).filter(Boolean));
+    targetPrs = targetPrs.filter(p => !skip.has(p.purchasereceive_number));
     const offset = Math.max(0, Number(req.query.offset) || 0);
-    const limit = Number(req.query.limit) > 0 ? Number(req.query.limit) : targetPrs.length;
+    const limit = Math.min(Number(req.query.limit) > 0 ? Number(req.query.limit) : 30, 30);
     const part = targetPrs.slice(offset, offset + limit);
     const detail = async (pr) => {
         const prId = pr.purchasereceive_id;
