@@ -34,7 +34,7 @@ export default async function handler(req, res) {
     const since = days ? new Date(Date.now() + 5.5 * 3600000 - (days - 1) * 86400000).toISOString().split('T')[0] : '';
 
     // Zoho's list rows don't always carry `date`; fall back to the other date fields
-    const dayOf = p => String(p.date || p.received_date || p.created_time || '').slice(0, 10);
+    const dayOf = p => String(p.date || p.receive_date || p.created_time || '').slice(0, 10);
 
     for (let page = 1; page <= 10; page++) {
       url.searchParams.set('page', String(page));
