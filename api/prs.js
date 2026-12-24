@@ -29,7 +29,11 @@ export default async function handler(req, res) {
     url.searchParams.set('sort_order', 'D');
 
     const allPrs = [];
-    for (let page = 1; page <= 5; page++) {
+    // ?days=N lists everything received in the last N calendar days, in parts (see offset below)
+    const days = Math.min(Number(req.query.days) || 0, 30);
+    const since = days ? new Date(Date.now() + 5.5 * 3600000 - (days - 1) * 86400000).toISOString().split('T')[0] : '';
+
+    for (let page = 1; page <= 25; page++) {
       url.searchParams.set('page', String(page));
       const prRes = await fetch(url.toString(), { headers });
       const prJson = await prRes.json();
@@ -40,13 +44,15 @@ export default async function handler(req, res) {
       allPrs.push(...prJson.purchasereceives);
 
       // Stop once we have gone further back than the chosen date
-      const passedDate = prJson.purchasereceives.some(p => p.date < date);
-      if (!date || passedDate || !prJson.page_context?.has_more_page) break;
+      const passedDate = prJson.purchasereceives.some(p => p.date < (date || since));
+      if (passedDate || !prJson.page_context?.has_more_page) break;
     }
     const hoursWindow = Number(req.query.hours || 15);
     let targetPrs = allPrs;
 
-    if (date) {
+    if (since) {
+      targetPrs = allPrs.filter(p => p.date >= since);
+    } else if (date) {
       targetPrs = allPrs.filter(p => p.date === date);
       // Nothing on that day: show the most recent day that has PRs
       if (!targetPrs.length) {
@@ -69,8 +75,11 @@ export default async function handler(req, res) {
       }
     }
 
-    const detailedPrs = await Promise.all(
-      targetPrs.slice(0, 40).map(async (pr) => {
+    // Each PR needs its own Zoho call, and Zoho limits calls per minute. Pass next_offset back to get the rest.
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const limit = Number(req.query.limit) > 0 ? Number(req.query.limit) : targetPrs.length;
+    const part = targetPrs.slice(offset, offset + limit);
+    const detail = async (pr) => {
         const prId = pr.purchasereceive_id;
         try {
           const detailUrl = `https://www.zohoapis.${ZOHO_DC}/inventory/v1/purchasereceives/${prId}?organization_id=${ZOHO_ORG_ID}`;
@@ -88,6 +97,8 @@ export default async function handler(req, res) {
               docs = attJson.attachments;
             }
           }
+
+          if (!detailJson.purchasereceive) throw new Error(detailJson.message || 'Zoho detail error');
 
           return {
             purchasereceive_id: prId,
@@ -129,14 +140,21 @@ export default async function handler(req, res) {
             total_quantity: 0,
             line_items: [],
             documents: [],
-            has_attachment: false
+            has_attachment: false,
+            incomplete: true
           };
         }
-      })
-    );
+    };
+
+    const detailedPrs = [];
+    for (let i = 0; i < part.length; i += 8) {
+      detailedPrs.push(...await Promise.all(part.slice(i, i + 8).map(detail)));
+    }
 
     return res.status(200).json({
       count: detailedPrs.length,
+      total: targetPrs.length,
+      next_offset: offset + part.length < targetPrs.length ? offset + part.length : null,
       purchasereceives: detailedPrs
     });
   } catch (err) {
